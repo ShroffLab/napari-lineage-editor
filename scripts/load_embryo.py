@@ -34,7 +34,7 @@ _SMB_READ_THREADS = 4
 _ACTIVE_POINTS_SIZE = 5
 _VIEW_ONLY_POINTS_SIZE = 2
 
-_NAME_TEXT_OFFSET_MAGNITUDE = 5
+_NAME_TEXT_OFFSET_MAGNITUDE = 2
 # Each tuple is one offset per data axis (t, z, y, x) -- TextManager.translation
 # is indexed by the full ndim, not just the two currently-displayed axes, so a
 # 2-tuple raises IndexError as soon as napari tries to compute text
