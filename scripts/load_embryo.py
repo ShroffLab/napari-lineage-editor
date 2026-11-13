@@ -6,6 +6,9 @@ import dask
 import napari
 from napari_track_edit.data_views import TracksViewer
 from qtpy.QtWidgets import (
+    QDoubleSpinBox,
+    QFormLayout,
+    QGroupBox,
     QVBoxLayout,
     QWidget,
 )
@@ -34,15 +37,22 @@ _SMB_READ_THREADS = 4
 _ACTIVE_POINTS_SIZE = 5
 _VIEW_ONLY_POINTS_SIZE = 2
 
-_NAME_TEXT_OFFSET_MAGNITUDE = 2
-# Each tuple is one offset per data axis (t, z, y, x) -- TextManager.translation
-# is indexed by the full ndim, not just the two currently-displayed axes, so a
-# 2-tuple raises IndexError as soon as napari tries to compute text
-# coordinates. Lineages cycle through these three directions (y only, x only,
-# both) rather than growing the offset's magnitude, so every label stays the
-# same size/legibility regardless of how many lineages are loaded.
-_M = _NAME_TEXT_OFFSET_MAGNITUDE
-_NAME_TEXT_OFFSETS = [(0, 0, -_M, 0), (0, 0, 0, -_M), (0, 0, -_M, -_M)]
+_DEFAULT_NAME_TEXT_OFFSET_MAGNITUDE = 2.0
+_MAX_NAME_TEXT_OFFSET_MAGNITUDE = 50.0
+
+
+def _name_text_offsets(magnitude: float) -> list[tuple[float, float, float, float]]:
+    """One offset per data axis (t, z, y, x) -- TextManager.translation is indexed by the
+    full ndim, not just the two displayed axes, so a 2-tuple raises IndexError.
+
+    Lineages cycle through these three directions (y only, x only, both) rather than
+    growing the offset's magnitude, so every label stays the same size/legibility
+    regardless of how many lineages are loaded.
+    """
+    m = magnitude
+    return [(0, 0, -m, 0), (0, 0, 0, -m), (0, 0, -m, -m)]
+
+
 _ACTIVE_NAME_TEXT_COLOR = "white"
 _VIEW_ONLY_NAME_TEXT_COLORS = ["cyan", "magenta", "yellow", "orange"]
 
@@ -65,15 +75,38 @@ class ViewWormguides(QWidget):
         self.tracks_viewers: list[TracksViewer] = []
         self.track_names: list[str] = []
 
+        self.name_offset_spinbox = QDoubleSpinBox()
+        self.name_offset_spinbox.setRange(0.0, _MAX_NAME_TEXT_OFFSET_MAGNITUDE)
+        self.name_offset_spinbox.setSingleStep(0.5)
+        self.name_offset_spinbox.setValue(_DEFAULT_NAME_TEXT_OFFSET_MAGNITUDE)
+        self.name_offset_spinbox.setToolTip("Distance between each point and its name label")
+        name_offset_box = QGroupBox("Name labels")
+        name_offset_layout = QFormLayout()
+        name_offset_layout.addRow("Offset from point", self.name_offset_spinbox)
+        name_offset_box.setLayout(name_offset_layout)
+
         # layout
         layout = QVBoxLayout()
         layout.addWidget(self.data_widget)
         layout.addWidget(self.cell_navigator_widget)
         layout.addWidget(self.tree_view_control_widget)
+        layout.addWidget(name_offset_box)
         self.setLayout(layout)
 
         # signals
         self.data_widget.new_data.connect(self.update_data)
+        self.name_offset_spinbox.valueChanged.connect(self._refresh_name_text_offsets)
+
+    def _name_text_offset(self, index: int) -> tuple[float, float, float, float]:
+        """Offset for lineage `index` (0 = active, 1+ = view-only overlays)."""
+        offsets = _name_text_offsets(self.name_offset_spinbox.value())
+        return offsets[index % len(offsets)]
+
+    def _refresh_name_text_offsets(self) -> None:
+        for index, tracks_viewer in enumerate(self.tracks_viewers):
+            points_layer = tracks_viewer.tracking_layers.points_layer
+            if points_layer is not None:
+                points_layer.text.translation = self._name_text_offset(index)
 
     @property
     def active_tracks(self) -> Tracks | None:
@@ -133,11 +166,11 @@ class ViewWormguides(QWidget):
                 # Active lineage is index 0 (see below), so overlays start at 1.
                 self._set_points_text(
                     overlay_tracks_viewer,
-                    offset=_NAME_TEXT_OFFSETS[(i + 1) % len(_NAME_TEXT_OFFSETS)],
+                    offset=self._name_text_offset(i + 1),
                     color=_VIEW_ONLY_NAME_TEXT_COLORS[i % len(_VIEW_ONLY_NAME_TEXT_COLORS)],
                 )
 
-        self._set_points_text(tv, offset=_NAME_TEXT_OFFSETS[0], color=_ACTIVE_NAME_TEXT_COLOR)
+        self._set_points_text(tv, offset=self._name_text_offset(0), color=_ACTIVE_NAME_TEXT_COLOR)
 
         self.tree_view_control_widget.set_lineages(
             dict(zip(self.track_names, self.tracks_viewers, strict=True)),
@@ -178,15 +211,13 @@ class ViewWormguides(QWidget):
         points_size = _VIEW_ONLY_POINTS_SIZE if view_only else _ACTIVE_POINTS_SIZE
         self._set_points_size(tracks_viewer, points_size)
         # `index` is 0 for the active lineage, 1+ for each view-only overlay
-        # (see `update_data`), matching `_NAME_TEXT_OFFSETS`' own indexing.
+        # (see `update_data`), matching `_name_text_offset`'s indexing.
         color = (
             _VIEW_ONLY_NAME_TEXT_COLORS[(index - 1) % len(_VIEW_ONLY_NAME_TEXT_COLORS)]
             if view_only
             else _ACTIVE_NAME_TEXT_COLOR
         )
-        self._set_points_text(
-            tracks_viewer, offset=_NAME_TEXT_OFFSETS[index % len(_NAME_TEXT_OFFSETS)], color=color
-        )
+        self._set_points_text(tracks_viewer, offset=self._name_text_offset(index), color=color)
 
         for layer, visible in visible_by_layer.items():
             if layer in self.viewer.layers:
@@ -209,11 +240,11 @@ class ViewWormguides(QWidget):
             points_layer.current_size = size
 
     def _set_points_text(
-        self, tracks_viewer: TracksViewer, *, offset: tuple[int, int, int, int], color: str
+        self, tracks_viewer: TracksViewer, *, offset: tuple[float, float, float, float], color: str
     ) -> None:
         """Label each point with its cell name, offset/colored so overlaid lineages stay legible.
 
-        `offset`/`color` are per-lineage (see `_NAME_TEXT_OFFSETS`/
+        `offset`/`color` are per-lineage (see `_name_text_offset`/
         `_VIEW_ONLY_NAME_TEXT_COLORS`), so the same cell's name in different
         overlaid lineages doesn't render as indistinguishable stacked text.
         """
