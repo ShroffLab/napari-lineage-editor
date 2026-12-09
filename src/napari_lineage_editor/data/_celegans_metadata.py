@@ -69,3 +69,6 @@ class CelegansLineageRepMetadata(BaseModel):
     has_names: bool = True
     time_offset: int = 0
     """Value to add to time to match up with the time range in the related image sequence"""
+    archived: bool = False
+    """Superseded by another lineage (e.g. a corrected version). Kept for provenance and for
+    scripts that still read it, but hidden from the loader's options by default."""

@@ -76,11 +76,20 @@ class CropWidget(QWidget):
 class EmbryoLoaderWidget(QWidget):
     new_data = Signal(Any, Any, Any)
 
-    def __init__(self, registry: Registry, show_all_images: bool = False):
+    def __init__(
+        self, registry: Registry, show_all_images: bool = False, show_archived: bool = False
+    ):
+        """
+        Args:
+            registry: the registry to list samples and representations from.
+            show_all_images: list every image representation, not just the sample's `image_rep`.
+            show_archived: also list lineage representations marked `archived` in their metadata.
+        """
         super().__init__()
         self.registry = registry
         self.sulston_lineage = get_sulston(registry)
         self.show_all_images = show_all_images
+        self.show_archived = show_archived
         self._samples_by_name = {
             sample.name: sample
             for sample in sorted(
@@ -136,6 +145,10 @@ class EmbryoLoaderWidget(QWidget):
                     image_rep = rep
                 if not show_all:
                     continue
+            elif (
+                rep.metadata.type == "lineage" and rep.metadata.archived and not self.show_archived
+            ):
+                continue
             self._add_rep(rep)
 
         start_time = image_rep.metadata.start_time if image_rep is not None else 0

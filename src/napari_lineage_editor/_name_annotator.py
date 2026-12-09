@@ -12,6 +12,7 @@ from napari_lineage_editor._actions import (
 
 if TYPE_CHECKING:
     import networkx as nx
+    import tracksdata as td
     from funtracks.actions import BasicAction
     from funtracks.data_model import Tracks
     from funtracks.features import Feature
@@ -73,7 +74,7 @@ class NameAnnotator(GraphAnnotator):
         }
 
     @property
-    def graph(self):
+    def graph(self) -> td.graph.GraphView:
         """`name` is assigned by `SetName`, which only ever operates on solution nodes.
 
         Overrides the base default of `graph_full`, same reasoning as
@@ -122,7 +123,8 @@ class NameAnnotator(GraphAnnotator):
             return None
         if len(parents) > 1:
             raise ValueError(f"Sulston lineage can't have multiple parents for {name!r}")
-        return parents[0]
+        parent: str = parents[0]
+        return parent
 
     def get_sulston_children(self, name: str) -> list[str]:
         """The Sulston lineage's child names for `name` (0, 1, or 2 of them)."""
@@ -151,7 +153,8 @@ class NameAnnotator(GraphAnnotator):
         preds = self.tracks.predecessors(first_node)
         if not preds:
             return None
-        return self.tracks.get_track_id(preds[0])
+        parent_track_id: int = self.tracks.get_track_id(preds[0])
+        return parent_track_id
 
     def get_child_track_ids(self, track_id: int) -> list[int]:
         """The tracklet id(s) immediately downstream of `track_id` in the graph."""
@@ -264,7 +267,7 @@ class NameAnnotator(GraphAnnotator):
         )
         if parent_name is None:
             return True
-        return sulston_parent == parent_name
+        return bool(sulston_parent == parent_name)
 
     def _revalidate(self, track_id: int) -> None:
         """Re-check `track_id` and cascade into its children, updating `unresolved`/bookkeeping.

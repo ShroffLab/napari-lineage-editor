@@ -7,6 +7,8 @@ import pandas as pd
 from qtpy.QtWidgets import QHBoxLayout, QLabel, QPushButton, QSpinBox, QWidget
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from ._cell_navigator import CellNavigatorWidget
 
 _DRIFT_POINTS_SIZE = 8
@@ -48,7 +50,7 @@ class DriftNavigatorWidget(QWidget):
         self._viewer = viewer
         self._drift_layer = drift_layer
         self._cell_navigator_widget = cell_navigator_widget
-        self._csv_path = None
+        self._csv_path: Path | None = None
 
         self._count_label = QLabel()
         self._current_point_label = QLabel()
@@ -75,7 +77,7 @@ class DriftNavigatorWidget(QWidget):
         self._refresh_count()
         self._refresh_current_point_label()
 
-    def load_csv(self, csv_path) -> None:
+    def load_csv(self, csv_path: Path) -> None:
         """Replace the drift layer with whatever `csv_path` (t, z, y, x, name, dist) contains."""
         if self._drift_layer is not None and self._drift_layer in self._viewer.layers:
             self._viewer.layers.remove(self._drift_layer)

@@ -63,7 +63,8 @@ class ViewWormguides(QWidget):
         self.viewer = viewer
         viewer.scene.camera.orientation = ("away", "down", "right")
         # widgets
-        self.data_widget = EmbryoLoaderWidget(registry)
+        # archived lineages (superseded by the corrected annotations) aren't offered for loading
+        self.data_widget = EmbryoLoaderWidget(registry, show_archived=False)
         self.cell_navigator_widget = CellNavigatorWidget(
             TracksViewer.get_instance(viewer), get_sulston(registry)
         )

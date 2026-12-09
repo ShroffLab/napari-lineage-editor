@@ -114,7 +114,8 @@ class CellNavigatorWidget(QWidget):
             return None
         if len(parents) > 1:
             raise ValueError(f"Sulston lineage can't have multiple parents for {name!r}")
-        return parents[0]
+        parent: str = parents[0]
+        return parent
 
     def _get_sulston_children(self, name: str) -> list[str]:
         """The Sulston lineage's child names for `name` (0, 1, or 2 of them)."""

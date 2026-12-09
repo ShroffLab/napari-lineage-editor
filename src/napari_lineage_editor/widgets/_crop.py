@@ -75,7 +75,7 @@ class CropWidget(QWidget):
             cropped_tracks = self.crop_tracks(tracks, start_time, end_time)
             self.range_changed.emit(track_index, cropped_tracks)
 
-    def crop_tracks(self, tracks: Tracks, start, end) -> Tracks:
+    def crop_tracks(self, tracks: Tracks, start: int, end: int) -> Tracks:
         time_key = tracks.features.time_key
         subgraph = tracks.graph_full.filter(
             (NodeAttr(time_key) >= start) & (NodeAttr(time_key) < end)
