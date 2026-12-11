@@ -228,6 +228,36 @@ wheels = [
 ]
 
 [[package]]
+name = "celegans-cell-id"
+source = { editable = "../celegans-cell-id" }
+dependencies = [
+    { name = "numpy" },
+    { name = "pandas" },
+    { name = "scipy" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "numpy", specifier = ">=2.1,<3" },
+    { name = "pandas", specifier = ">=2.3,<3" },
+    { name = "scipy", specifier = ">=1.14.1,<2" },
+]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "ipython", specifier = ">=9.16,<10" },
+    { name = "mypy", specifier = ">=2.3,<3" },
+    { name = "pre-commit", specifier = ">=4.6,<5" },
+    { name = "pytest", specifier = ">=9.1,<10" },
+    { name = "pytest-cov", specifier = ">=7.1,<8" },
+    { name = "ruff", specifier = ">=0.16,<0.17" },
+]
+test = [
+    { name = "pytest", specifier = ">=9.1,<10" },
+    { name = "pytest-cov", specifier = ">=7.1,<8" },
+]
+
+[[package]]
 name = "certifi"
 version = "2026.7.22"
 source = { registry = "https://pypi.org/simple" }
@@ -2430,6 +2460,9 @@ dev = [
     { name = "pytest-cov" },
     { name = "ruff" },
 ]
+scripts = [
+    { name = "celegans-cell-id" },
+]
 test = [
     { name = "pytest" },
     { name = "pytest-cov" },
@@ -2458,6 +2491,7 @@ dev = [
     { name = "pytest-cov", specifier = ">=7.1,<8" },
     { name = "ruff", specifier = ">=0.16,<0.17" },
 ]
+scripts = [{ name = "celegans-cell-id", editable = "../celegans-cell-id" }]
 test = [
     { name = "pytest", specifier = ">=9.1,<10" },
     { name = "pytest-cov", specifier = ">=7.1,<8" },
