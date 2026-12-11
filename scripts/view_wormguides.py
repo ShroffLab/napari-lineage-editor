@@ -5,18 +5,13 @@ from typing import TYPE_CHECKING
 import dask
 import napari
 from napari_track_edit.data_views import TracksViewer
-from qtpy.QtWidgets import (
-    QDoubleSpinBox,
-    QFormLayout,
-    QGroupBox,
-    QVBoxLayout,
-    QWidget,
-)
+from qtpy.QtWidgets import QVBoxLayout, QWidget
 
 from napari_lineage_editor.data import get_sulston, registry
 from napari_lineage_editor.widgets import (
     CellNavigatorWidget,
     EmbryoLoaderWidget,
+    NameOffsetWidget,
     TreeViewControlWidget,
 )
 
@@ -37,21 +32,8 @@ _SMB_READ_THREADS = 4
 _ACTIVE_POINTS_SIZE = 5
 _VIEW_ONLY_POINTS_SIZE = 2
 
-_DEFAULT_NAME_TEXT_OFFSET_MAGNITUDE = 2.0
-_MAX_NAME_TEXT_OFFSET_MAGNITUDE = 50.0
-
-
-def _name_text_offsets(magnitude: float) -> list[tuple[float, float, float, float]]:
-    """One offset per data axis (t, z, y, x) -- TextManager.translation is indexed by the
-    full ndim, not just the two displayed axes, so a 2-tuple raises IndexError.
-
-    Lineages cycle through these three directions (y only, x only, both) rather than
-    growing the offset's magnitude, so every label stays the same size/legibility
-    regardless of how many lineages are loaded.
-    """
-    m = magnitude
-    return [(0, 0, -m, 0), (0, 0, 0, -m), (0, 0, -m, -m)]
-
+# Lineage points layers are (t, z, y, x).
+_POINTS_NDIM = 4
 
 _ACTIVE_NAME_TEXT_COLOR = "white"
 _VIEW_ONLY_NAME_TEXT_COLORS = ["cyan", "magenta", "yellow", "orange"]
@@ -76,32 +58,23 @@ class ViewWormguides(QWidget):
         self.tracks_viewers: list[TracksViewer] = []
         self.track_names: list[str] = []
 
-        self.name_offset_spinbox = QDoubleSpinBox()
-        self.name_offset_spinbox.setRange(0.0, _MAX_NAME_TEXT_OFFSET_MAGNITUDE)
-        self.name_offset_spinbox.setSingleStep(0.5)
-        self.name_offset_spinbox.setValue(_DEFAULT_NAME_TEXT_OFFSET_MAGNITUDE)
-        self.name_offset_spinbox.setToolTip("Distance between each point and its name label")
-        name_offset_box = QGroupBox("Name labels")
-        name_offset_layout = QFormLayout()
-        name_offset_layout.addRow("Offset from point", self.name_offset_spinbox)
-        name_offset_box.setLayout(name_offset_layout)
+        self.name_offset_widget = NameOffsetWidget()
 
         # layout
         layout = QVBoxLayout()
         layout.addWidget(self.data_widget)
         layout.addWidget(self.cell_navigator_widget)
         layout.addWidget(self.tree_view_control_widget)
-        layout.addWidget(name_offset_box)
+        layout.addWidget(self.name_offset_widget)
         self.setLayout(layout)
 
         # signals
         self.data_widget.new_data.connect(self.update_data)
-        self.name_offset_spinbox.valueChanged.connect(self._refresh_name_text_offsets)
+        self.name_offset_widget.changed.connect(self._refresh_name_text_offsets)
 
-    def _name_text_offset(self, index: int) -> tuple[float, float, float, float]:
+    def _name_text_offset(self, index: int) -> tuple[float, ...]:
         """Offset for lineage `index` (0 = active, 1+ = view-only overlays)."""
-        offsets = _name_text_offsets(self.name_offset_spinbox.value())
-        return offsets[index % len(offsets)]
+        return self.name_offset_widget.offset(index, ndim=_POINTS_NDIM)
 
     def _refresh_name_text_offsets(self) -> None:
         for index, tracks_viewer in enumerate(self.tracks_viewers):
@@ -241,7 +214,7 @@ class ViewWormguides(QWidget):
             points_layer.current_size = size
 
     def _set_points_text(
-        self, tracks_viewer: TracksViewer, *, offset: tuple[float, float, float, float], color: str
+        self, tracks_viewer: TracksViewer, *, offset: tuple[float, ...], color: str
     ) -> None:
         """Label each point with its cell name, offset/colored so overlaid lineages stay legible.
 

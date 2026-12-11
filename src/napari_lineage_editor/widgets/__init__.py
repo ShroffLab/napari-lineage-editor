@@ -3,6 +3,7 @@ from ._cell_navigator import CellNavigatorWidget
 from ._compare import ComparisonWidget
 from ._crop import CropWidget
 from ._drift_navigator import DriftNavigatorWidget
+from ._name_offset import NameOffsetWidget
 from ._select_data import EmbryoLoaderWidget
 from ._tree_view_control import TreeViewControlWidget
 
@@ -13,5 +14,6 @@ __all__ = [
     "DriftNavigatorWidget",
     "EditCellNamesWidget",
     "EmbryoLoaderWidget",
+    "NameOffsetWidget",
     "TreeViewControlWidget",
 ]

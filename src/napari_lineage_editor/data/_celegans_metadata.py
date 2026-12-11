@@ -18,7 +18,11 @@ def registry(path: Path | str) -> Registry:
     return Registry(
         Path(local_path),
         sample_metadata_model=CelegansSampleMetadata,
-        representation_metadata_model=[CelegansImageRepMetadata, CelegansLineageRepMetadata],
+        representation_metadata_model=[
+            CelegansImageRepMetadata,
+            CelegansLineageRepMetadata,
+            CelegansPointsRepMetadata,
+        ],
     )
 
 
@@ -48,6 +52,9 @@ class CelegansImageRepMetadata(BaseModel):
     end_time: int
     start_z: int | None = None
     end_z: int | None = None
+    voxel_size_zyx: tuple[float, float, float] | None = None
+    """Physical size of one voxel (z, y, x) -- the order napari's `scale` takes for a 3D
+    image. Unset if unknown."""
 
     @model_validator(mode="after")
     def _check_z_range(self) -> "CelegansImageRepMetadata":
@@ -72,3 +79,21 @@ class CelegansLineageRepMetadata(BaseModel):
     archived: bool = False
     """Superseded by another lineage (e.g. a corrected version). Kept for provenance and for
     scripts that still read it, but hidden from the loader's options by default."""
+
+
+class CelegansPointsRepMetadata(BaseModel):
+    """Fields specific to a points representation: nucleus centers at one single timepoint.
+
+    Unlike a lineage, there's no time column and no linking -- `path` points
+    directly at one CSV file with columns `x_voxels, y_voxels, z_voxels` and,
+    if `has_names`, a `name` column (extra columns, e.g. display colors, are
+    ignored). Coordinates are in voxels of the image this representation's
+    `depends_on` points at, not in physical units.
+    """
+
+    type: Literal["points"] = "points"
+
+    time: int
+    """The single timepoint these points were annotated at, in the same time indexing as the
+    image's `start_time`/`end_time`."""
+    has_names: bool = True
