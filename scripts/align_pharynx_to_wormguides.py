@@ -40,7 +40,6 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 import napari
@@ -76,7 +75,7 @@ from napari_lineage_editor.widgets import NameOffsetWidget
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-PHARYNX_REGISTRY = Path.home() / "data-registries" / "celegans-pharynx"
+PHARYNX_REGISTRY = "janelia://nrs.hhmi.org/shroff/Pharynx_Project/celegans-pharynx-data-registry"
 PHARYNX_SAMPLE = "sls267xoh15257-dataset-2-puma"
 PHARYNX_POINTS_REP = "nuclei-centers-t7-jackrabbit"
 
