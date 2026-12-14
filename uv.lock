@@ -229,32 +229,12 @@ wheels = [
 
 [[package]]
 name = "celegans-cell-id"
-source = { editable = "../celegans-cell-id" }
+version = "0.1.dev25+g515ab4685"
+source = { git = "ssh://git@github.com/JaneliaSciComp/celegans_cell_id.git?branch=main#515ab4685dea7438cd6f9f9b81fb0c41ca71efa8" }
 dependencies = [
     { name = "numpy" },
     { name = "pandas" },
     { name = "scipy" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "numpy", specifier = ">=2.1,<3" },
-    { name = "pandas", specifier = ">=2.3,<3" },
-    { name = "scipy", specifier = ">=1.14.1,<2" },
-]
-
-[package.metadata.requires-dev]
-dev = [
-    { name = "ipython", specifier = ">=9.16,<10" },
-    { name = "mypy", specifier = ">=2.3,<3" },
-    { name = "pre-commit", specifier = ">=4.6,<5" },
-    { name = "pytest", specifier = ">=9.1,<10" },
-    { name = "pytest-cov", specifier = ">=7.1,<8" },
-    { name = "ruff", specifier = ">=0.16,<0.17" },
-]
-test = [
-    { name = "pytest", specifier = ">=9.1,<10" },
-    { name = "pytest-cov", specifier = ">=7.1,<8" },
 ]
 
 [[package]]
@@ -2491,7 +2471,7 @@ dev = [
     { name = "pytest-cov", specifier = ">=7.1,<8" },
     { name = "ruff", specifier = ">=0.16,<0.17" },
 ]
-scripts = [{ name = "celegans-cell-id", editable = "../celegans-cell-id" }]
+scripts = [{ name = "celegans-cell-id", git = "ssh://git@github.com/JaneliaSciComp/celegans_cell_id.git?branch=main" }]
 test = [
     { name = "pytest", specifier = ">=9.1,<10" },
     { name = "pytest-cov", specifier = ">=7.1,<8" },

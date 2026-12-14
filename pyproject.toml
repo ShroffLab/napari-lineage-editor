@@ -43,7 +43,7 @@ repository = "https://github.com/ShroffLab/napari_lineage_editor"
 
 [tool.uv.sources]
 napari-track-edit = { git = "https://github.com/live-image-tracking-tools/napari-track-edit", tag = "celegans-editing" }
-celegans-cell-id = { path = "../celegans-cell-id", editable = true }
+celegans-cell-id = { git = "ssh://git@github.com/JaneliaSciComp/celegans_cell_id.git", branch = "main" }
 
 [tool.uv]
 # `scripts` is installed by default so `uv run scripts/<script>.py` works as-is.
@@ -54,8 +54,8 @@ default-groups = ["dev", "scripts"]
 # Every dependency gets a lower *and* an upper bound; see CONTRIBUTING.md.
 test = ["pytest>=9.1,<10", "pytest-cov>=7.1,<8"]
 # Used only by the scripts in `scripts/`, not by the package itself.
-# celegans-cell-id has no version tags, so it's unbounded; it comes from the local
-# checkout (see [tool.uv.sources]).
+# celegans-cell-id has no version tags, so it's unbounded; it comes from the GitHub
+# main branch (see [tool.uv.sources]).
 scripts = ["celegans-cell-id"]
 dev = [
     { include-group = "test" },

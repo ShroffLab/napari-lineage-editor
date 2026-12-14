@@ -644,15 +644,24 @@ class AlignPharynxWidget(QWidget):
         self.status.setText(self.status.text() + f"\nExported {path}")
 
     def name_check_table(self) -> pd.DataFrame:
-        """The current matches as `manual id, wormguides id, match` (yes / no / uncertain).
+        """The current matches as `<query> id, <reference> id, match` (yes / no / uncertain).
 
+        The id columns are named after the selected datasets, e.g. `alyssa-dataset-2 id` and
+        `wg-embryo-1-badger t372 id` (WormGUIDES embryos include their timepoint, so matching
+        an embryo to itself at another timepoint still gets distinct column names).
         "uncertain" is a query point with no (or only a tentative) name of its own.
         """
+        query = self.query_combo.currentText()
+        if query == _ALYSSA_SOURCE:
+            query_column = "alyssa-dataset-2 id"
+        else:
+            query_column = f"{query} t{self.query_time_box.value()} id"
+        reference_column = f"{self.embryo_combo.currentText()} t{self.time_box.value()} id"
         agrees = self.matches["query_name_agrees"]
         return pd.DataFrame(
             {
-                "manual id": self.matches["query_label"],
-                "wormguides id": self.matches["cell"],
+                query_column: self.matches["query_label"],
+                reference_column: self.matches["cell"],
                 "match": ["uncertain" if pd.isna(a) else "yes" if a else "no" for a in agrees],
             }
         )
