@@ -229,8 +229,8 @@ wheels = [
 
 [[package]]
 name = "celegans-cell-id"
-version = "0.1.dev25+g515ab4685"
-source = { git = "ssh://git@github.com/JaneliaSciComp/celegans_cell_id.git?branch=main#515ab4685dea7438cd6f9f9b81fb0c41ca71efa8" }
+version = "0.1.dev27+g039197beb"
+source = { git = "ssh://git@github.com/JaneliaSciComp/celegans_cell_id.git?branch=main#039197beb95e46325e8a8701e9ea74832818991e" }
 dependencies = [
     { name = "numpy" },
     { name = "pandas" },
