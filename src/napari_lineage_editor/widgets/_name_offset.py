@@ -20,12 +20,12 @@ class NameOffsetWidget(QGroupBox):
 
     changed = Signal()
 
-    def __init__(self) -> None:
+    def __init__(self, magnitude: float = _DEFAULT_MAGNITUDE) -> None:
         super().__init__("Name labels")
         self._spinbox = QDoubleSpinBox()
         self._spinbox.setRange(0.0, _MAX_MAGNITUDE)
         self._spinbox.setSingleStep(0.5)
-        self._spinbox.setValue(_DEFAULT_MAGNITUDE)
+        self._spinbox.setValue(magnitude)
         self._spinbox.setToolTip("Distance between each point and its name label")
         self._spinbox.valueChanged.connect(lambda _value: self.changed.emit())
 

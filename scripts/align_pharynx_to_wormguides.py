@@ -26,10 +26,16 @@ adjustments pivot around the aligned query points' centroid, so they don't throw
 off-screen.
 
 The matching is either by nearest aligned position (Hungarian) or by neighbor distances
-(FAQ, `match_neighbor_distance`, with the anchors plus the anterior arcade cells in
-`FAQ_EXTRA_SEEDS` as seeds). FAQ only compares distances within each point set, so
+(FAQ, `match_neighbor_distance`, with the anchors as seeds -- plus, if "Use anterior arcade
+seeds" is checked, the anterior arcade cells in `FAQ_EXTRA_SEEDS`, which are then pinned
+rather than matched). FAQ only compares distances within each point set, so
 rotation, shift and mirroring don't change which cells it pairs -- they only move where the
 lines are drawn. Scale does matter for the log-compressed version.
+
+"Match only a subset" limits the matching to pasted lists of reference cells and query points
+(names or lineages, one per line or comma/tab separated) -- any N reference cells against any
+M query points, intestine included. The subsets get their own ringed, labeled layers, and
+"Show only subset cells" hides the full reference and query layers.
 
 Match lines are colored by the query's own name for the matched point: green if it's the
 target cell, red if it's a different cell, yellow if the point is unnamed. For Alyssa's
@@ -64,11 +70,14 @@ from qtpy.QtWidgets import (
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
-    QGroupBox,
+    QFrame,
     QHBoxLayout,
     QLabel,
+    QPlainTextEdit,
     QPushButton,
+    QScrollArea,
     QSpinBox,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -133,7 +142,8 @@ TARGET_CELLS = [
 
 _ALYSSA_SOURCE = "Alyssa's pharynx annotation (dataset 2)"
 
-_POINT_SIZE = 6
+_POINT_SIZE = 5
+_NAME_OFFSET = 5.0
 _TEXT_SIZE = 8
 
 _METHOD_NEAREST = "Nearest position (Hungarian)"
@@ -150,6 +160,16 @@ _UNNAMED_POINT = re.compile(r"^(A\d+|Unsure_\d+)$")
 _REF_INTESTINE_COLOR = "lime"
 _QUERY_POINT_COLOR = "yellow"
 _QUERY_INTESTINE_POINT_COLOR = "green"
+_REF_SUBSET_COLOR = "magenta"
+_QUERY_SUBSET_COLOR = "white"
+
+# Pasted name lists: one name per line, or separated by commas, semicolons or tabs.
+_NAME_SEPARATORS = re.compile(r"[,;\t\n\r]+")
+
+_MATCH_COLUMNS = [
+    "cell", "lineage", "query_point", "query_label", "query_name_agrees", "distance",
+    "distance_over_nn_spacing",
+]  # fmt: skip
 
 
 @dataclass
@@ -202,14 +222,46 @@ def _name_to_lineage() -> dict[str, str]:
     return dict(zip(names[unique], table["lineage"][unique], strict=True))
 
 
-def _lineage_labels() -> dict[str, str]:
-    """`{lineage: display label}`, e.g. "M4 (MSpaaaaaa)", or just the lineage if unnamed."""
+def _lineage_names() -> dict[str, str]:
+    """`{lineage: cell name}` (spaces as underscores) for every lineage in the table."""
     table = load_lineage_to_name()
-    names = table["name"].str.replace(" ", "_")
-    return {
-        lineage: lineage if name == lineage else f"{name} ({lineage})"
-        for lineage, name in zip(table["lineage"], names, strict=True)
-    }
+    return dict(zip(table["lineage"], table["name"].str.replace(" ", "_"), strict=True))
+
+
+def _lineage_label(lineage: str, name: str) -> str:
+    """Display label for a lineage, e.g. "M4 (MSpaaaaaa)", or just the lineage if unnamed."""
+    return lineage if name == lineage else f"{name} ({lineage})"
+
+
+def _parse_names(text: str) -> list[str]:
+    """Names pasted one per line, or separated by commas, semicolons or tabs."""
+    chunks = (chunk.strip().strip("\"'") for chunk in _NAME_SEPARATORS.split(text))
+    return [chunk for chunk in chunks if chunk]
+
+
+def _resolve_names(
+    tokens: list[str], lookup: Callable[[str], str | None]
+) -> tuple[list[str], list[str]]:
+    """Look up each pasted token; returns (resolved names, deduplicated, in order; misses).
+
+    A token is tried as is, then with spaces as underscores ("arc ant DL"), then split on
+    whitespace (for space-separated lists).
+    """
+    found: dict[str, None] = {}
+    missing = []
+    for token in tokens:
+        name = lookup(token) or lookup(token.replace(" ", "_"))
+        if name is not None:
+            found[name] = None
+            continue
+        parts = token.split()
+        if len(parts) < 2:
+            missing.append(token)
+            continue
+        part_found, part_missing = _resolve_names(parts, lookup)
+        found.update(dict.fromkeys(part_found))
+        missing.extend(part_missing)
+    return list(found), missing
 
 
 def _match_color(query_name: str | None, cell: str) -> str:
@@ -368,7 +420,44 @@ def _fill_combo(box: QComboBox, items: list[tuple[str, str]], current: str | Non
     box.blockSignals(False)
 
 
-class AnchorEditor(QGroupBox):
+class CollapsibleSection(QWidget):
+    """A titled section whose body folds away when its header is clicked."""
+
+    def __init__(self, title: str, widgets: list[QWidget], expanded: bool = True) -> None:
+        super().__init__()
+        self._title = title
+        self.header = QToolButton()
+        self.header.setCheckable(True)
+        self.header.setChecked(expanded)
+        self.header.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.header.setStyleSheet("QToolButton { border: none; font-weight: bold; }")
+        self.body = QFrame()
+        self.body.setFrameShape(QFrame.Shape.StyledPanel)
+        body_layout = QVBoxLayout()
+        for widget in widgets:
+            body_layout.addWidget(widget)
+        self.body.setLayout(body_layout)
+
+        layout = QVBoxLayout()
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.header)
+        layout.addWidget(self.body)
+        self.setLayout(layout)
+
+        self.header.toggled.connect(self._set_expanded)
+        self._set_expanded(expanded)
+        self.set_title_suffix("")
+
+    def set_title_suffix(self, suffix: str) -> None:
+        """Show e.g. a state like "(on)" after the title, visible even when collapsed."""
+        self.header.setText(f"{self._title} {suffix}".strip())
+
+    def _set_expanded(self, expanded: bool) -> None:
+        self.body.setVisible(expanded)
+        self.header.setArrowType(Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow)
+
+
+class AnchorEditor(QWidget):
     """Editable list of (query point, reference point) anchor pairs, picked from the points.
 
     Choosing a query point fills in the reference point it's known to be, if any (via the
@@ -378,7 +467,7 @@ class AnchorEditor(QGroupBox):
     changed = Signal()
 
     def __init__(self) -> None:
-        super().__init__("Anchors (query → reference)")
+        super().__init__()
         self._query_items: list[tuple[str, str]] = []
         self._ref_items: list[tuple[str, str]] = []
         self._suggest: Callable[[str], str | None] = lambda _: None
@@ -393,6 +482,8 @@ class AnchorEditor(QGroupBox):
         buttons.addWidget(add_button)
         buttons.addWidget(default_button)
         layout = QVBoxLayout()
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(QLabel("Anchors (query → reference)"))
         layout.addLayout(self._rows_layout)
         layout.addLayout(buttons)
         self.setLayout(layout)
@@ -472,6 +563,77 @@ class AnchorEditor(QGroupBox):
         self.changed.emit()
 
 
+class SubsetEditor(QWidget):
+    """Fields for pasting the reference cells and query points to match among.
+
+    The pasted lists only take effect on "Apply" (or on checking "Match only these cells");
+    `changed` is emitted then, and `visibility_changed` when "Show only subset cells" is
+    toggled.
+    """
+
+    changed = Signal()
+    visibility_changed = Signal()
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.enabled = QCheckBox("Match only these cells")
+        self.setToolTip(
+            "Paste names one per line, or separated by commas, semicolons or tabs. Cell names "
+            "(e.g. MI, m4DL / pm4DL) or lineages both work. Only these cells are matched; the "
+            "anchors stay pinned for the fit."
+        )
+        self.reference_edit = QPlainTextEdit()
+        self.reference_edit.setPlaceholderText("Reference cells, e.g.\nMI\nm1DL\nI2L")
+        self.query_edit = QPlainTextEdit()
+        self.query_edit.setPlaceholderText("Query points, e.g.\nA601\nm1DL\nUnsure_13")
+        for edit in (self.reference_edit, self.query_edit):
+            edit.setMaximumHeight(90)
+        self.apply_button = QPushButton("Apply")
+        self.show_only = QCheckBox("Show only subset cells")
+        self.info = QLabel()
+        self.info.setWordWrap(True)
+
+        self._fields = [self.reference_edit, self.query_edit, self.apply_button, self.show_only]
+        self._set_fields_enabled(False)
+
+        layout = QVBoxLayout()
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.enabled)
+        layout.addWidget(QLabel("Reference cells"))
+        layout.addWidget(self.reference_edit)
+        layout.addWidget(QLabel("Query points"))
+        layout.addWidget(self.query_edit)
+        layout.addWidget(self.apply_button)
+        layout.addWidget(self.show_only)
+        layout.addWidget(self.info)
+        self.setLayout(layout)
+
+        self._applied = ("", "")
+        self.apply_button.clicked.connect(self._apply)
+        self.enabled.toggled.connect(self._set_fields_enabled)
+        self.enabled.toggled.connect(lambda _checked: self._apply())
+        self.show_only.toggled.connect(lambda _checked: self.visibility_changed.emit())
+
+    @property
+    def applied(self) -> tuple[list[str], list[str]] | None:
+        """The applied (reference, query) name tokens, or None if the box is unchecked."""
+        if not self.is_on():
+            return None
+        return _parse_names(self._applied[0]), _parse_names(self._applied[1])
+
+    def is_on(self) -> bool:
+        return self.enabled.isChecked()
+
+    def _set_fields_enabled(self, enabled: bool) -> None:
+        for field in self._fields:
+            field.setEnabled(enabled)
+
+    def _apply(self) -> None:
+        self._applied = (self.reference_edit.toPlainText(), self.query_edit.toPlainText())
+        self.changed.emit()
+        self.visibility_changed.emit()
+
+
 class AlignPharynxWidget(QWidget):
     def __init__(self, viewer: napari.Viewer) -> None:
         super().__init__()
@@ -481,12 +643,14 @@ class AlignPharynxWidget(QWidget):
         self.target_lineages = _target_lineages()
         self.intestine = _intestine()
         self.name_to_lineage = _name_to_lineage()
-        self.lineage_labels = _lineage_labels()
+        self.lineage_names = _lineage_names()
         self.matches = pd.DataFrame()
         self.anchor_rows = pd.DataFrame()
         """One row per anchor pair, in the same columns as `self.matches` (for export)."""
         self.anchors: list[tuple[str, str]] = []
         """The anchor pairs used in the current fit (the editor's, present in both sets)."""
+        self.subset: tuple[list[str], list[str]] | None = None
+        """The resolved (reference lineages, query points) to match among, if limited."""
 
         # --- controls
         self.query_combo = QComboBox()
@@ -498,26 +662,35 @@ class AlignPharynxWidget(QWidget):
 
         self.mirror = QCheckBox("Mirror query (flip x) before fitting")
         self.anchor_editor = AnchorEditor()
+        self.subset_editor = SubsetEditor()
         self.method_combo = QComboBox()
         self.method_combo.addItems([_METHOD_NEAREST, _METHOD_FAQ, _METHOD_FAQ_LOG])
         self.method_combo.setToolTip(
             "Nearest position: Hungarian matching on aligned positions.\n"
             "Neighbor distances (FAQ): matches cells whose distances to their neighbors agree, "
-            "with the anchors and anterior arcade cells as seeds. Ignores rotation, shift and "
-            "mirroring."
+            "with the anchors (and optionally the anterior arcade cells) as seeds. Ignores "
+            "rotation, shift and mirroring."
+        )
+        self.arcade_seeds = QCheckBox("Use anterior arcade seeds (FAQ)")
+        self.arcade_seeds.setChecked(True)
+        self.arcade_seeds.setEnabled(self.method_combo.currentText() != _METHOD_NEAREST)
+        self.arcade_seeds.setToolTip(
+            "Also pin these known pairs as FAQ seeds (not used for the alignment fit), to "
+            "constrain the front of the pharynx. Pinned cells aren't matched or reported.\n"
+            + "\n".join(f"{q} → {r}" for q, r in FAQ_EXTRA_SEEDS)
         )
         self.rotation = [_spinbox(-180, 180, 2.0) for _ in range(3)]
         self.translation = [_spinbox(-500, 500, 2.0) for _ in range(3)]
         self.scale = _spinbox(0.2, 5.0, 0.02, value=1.0, decimals=3)
 
-        adjust_box = QGroupBox("Adjust (relative to anchor fit)")
+        adjust_form = QWidget()
         form = QFormLayout()
         for axis, box in zip("xyz", self.rotation, strict=True):
             form.addRow(f"Rotate about {axis} (deg)", box)
         for axis, box in zip("xyz", self.translation, strict=True):
             form.addRow(f"Shift {axis} (px)", box)
         form.addRow("Scale ×", self.scale)  # noqa: RUF001
-        adjust_box.setLayout(form)
+        adjust_form.setLayout(form)
 
         self.reset_button = QPushButton("Reset to anchor fit")
         self.export_button = QPushButton("Export matches…")
@@ -530,23 +703,34 @@ class AlignPharynxWidget(QWidget):
         )
         self.status = QLabel()
         self.status.setWordWrap(True)
-        self.name_offset_widget = NameOffsetWidget()
+        self.name_offset_widget = NameOffsetWidget(magnitude=_NAME_OFFSET)
+
+        self.subset_section = CollapsibleSection(
+            "Match only a subset", [self.subset_editor], expanded=False
+        )
+        sections = [
+            CollapsibleSection(
+                "Datasets",
+                [
+                    QLabel("Match from"), self.query_combo,
+                    QLabel("Match from: timepoint (WormGUIDES only)"), self.query_time_box,
+                    QLabel("Match to: WormGUIDES embryo"), self.embryo_combo,
+                    QLabel("Match to: timepoint"), self.time_box,
+                ],
+            ),
+            CollapsibleSection("Anchor fit", [self.mirror, self.anchor_editor]),
+            CollapsibleSection("Matching", [self.method_combo, self.arcade_seeds]),
+            self.subset_section,
+            CollapsibleSection(
+                "Manual adjustment (relative to anchor fit)",
+                [adjust_form, self.reset_button],
+                expanded=False,
+            ),
+        ]  # fmt: skip
 
         layout = QVBoxLayout()
-        layout.addWidget(QLabel("Match from"))
-        layout.addWidget(self.query_combo)
-        layout.addWidget(QLabel("Match from: timepoint (WormGUIDES only)"))
-        layout.addWidget(self.query_time_box)
-        layout.addWidget(QLabel("Match to: WormGUIDES embryo"))
-        layout.addWidget(self.embryo_combo)
-        layout.addWidget(QLabel("Match to: timepoint"))
-        layout.addWidget(self.time_box)
-        layout.addWidget(self.mirror)
-        layout.addWidget(self.anchor_editor)
-        layout.addWidget(QLabel("Matching"))
-        layout.addWidget(self.method_combo)
-        layout.addWidget(adjust_box)
-        layout.addWidget(self.reset_button)
+        for section in sections:
+            layout.addWidget(section)
         layout.addWidget(self.export_button)
         layout.addWidget(self.export_names_button)
         layout.addWidget(self.status)
@@ -582,6 +766,20 @@ class AlignPharynxWidget(QWidget):
             np.zeros((0, 3)), name="Query anchors", size=_POINT_SIZE * 1.5,
             face_color="transparent", border_color="orange", border_width=0.3,
         )  # fmt: skip
+        self.ref_subset_layer = viewer.add_points(
+            np.zeros((0, 3)), name="Subset: reference", size=_POINT_SIZE * 1.8,
+            face_color="transparent", border_color=_REF_SUBSET_COLOR, border_width=0.25,
+            features={"name": np.array([], dtype=str)},
+            text={"string": "{name}", "color": _REF_SUBSET_COLOR, "size": _TEXT_SIZE},
+            visible=False,
+        )  # fmt: skip
+        self.query_subset_layer = viewer.add_points(
+            np.zeros((0, 3)), name="Subset: query", size=_POINT_SIZE * 1.8,
+            face_color="transparent", border_color=_QUERY_SUBSET_COLOR, border_width=0.25,
+            features={"name": np.array([], dtype=str)},
+            text={"string": "{name}", "color": _QUERY_SUBSET_COLOR, "size": _TEXT_SIZE},
+            visible=False,
+        )  # fmt: skip
         self.match_layer = viewer.add_vectors(
             np.zeros((0, 2, 3)), name="Matches", edge_width=0.5, edge_color="white",
             vector_style="line",
@@ -595,7 +793,10 @@ class AlignPharynxWidget(QWidget):
         self.time_box.valueChanged.connect(self._on_reference_changed)
         self.mirror.toggled.connect(self._refit)
         self.anchor_editor.changed.connect(self._refit)
-        self.method_combo.currentTextChanged.connect(self._update)
+        self.subset_editor.changed.connect(self._refit)
+        self.subset_editor.visibility_changed.connect(self._apply_subset_visibility)
+        self.method_combo.currentTextChanged.connect(self._on_method_changed)
+        self.arcade_seeds.toggled.connect(self._update)
         for box in [*self.rotation, *self.translation, self.scale]:
             box.valueChanged.connect(self._update)
         self.reset_button.clicked.connect(self._reset_adjustments)
@@ -680,7 +881,7 @@ class AlignPharynxWidget(QWidget):
         intestine = {n: self.intestine[n] for n in ref.names if n in self.intestine}
         self.anchor_editor.set_reference(
             sorted(
-                ((n, self.lineage_labels.get(n, n)) for n in ref.names),
+                ((n, _lineage_label(n, self.lineage_names.get(n, n))) for n in ref.names),
                 key=lambda item: item[1].lower(),
             )
         )
@@ -728,9 +929,76 @@ class AlignPharynxWidget(QWidget):
 
         # Anchor cells (e.g. M4) are already identified, so they aren't matched.
         ref = self.reference
-        self.targets = ref.filter_to(set(self.target_lineages) - {r for _, r in anchors})
+        self.subset = self._resolve_subset()
+        target_lineages = set(self.target_lineages) if self.subset is None else set(self.subset[0])
+        self.targets = ref.filter_to(target_lineages - {r for _, r in anchors})
         self.ref_anchor_layer.data = _zyx(ref.positions[[ref.get_idx(r) for _, r in anchors]])
+
+        ref_subset = ref.filter_to(set(self.subset[0]) if self.subset else set())
+        self.ref_subset_layer.data = _zyx(ref_subset.positions)
+        self.ref_subset_layer.features = {"name": [self._cell(n) for n in ref_subset.names]}
+        query_subset = self.query.points.filter_to(set(self.subset[1]) if self.subset else set())
+        labels = dict(zip(self.query.points.names, self.query.labels, strict=True))
+        # Positions are filled in by `_update`; the count must match now so features attach.
+        self.query_subset_layer.data = np.zeros((len(query_subset.names), 3))
+        self.query_subset_layer.features = {"name": [labels[n] for n in query_subset.names]}
         self._update()
+
+    def _cell(self, lineage: str) -> str:
+        """A reference lineage's cell name (spelled like `TARGET_CELLS`), or the lineage."""
+        return self.target_lineages.get(lineage) or self.lineage_names.get(lineage, lineage)
+
+    def _resolve_subset(self) -> tuple[list[str], list[str]] | None:
+        """The subset editor's pasted names as (reference lineages, query points) present at
+        the current timepoints, or None if the subset box is off. Reports misses in the box."""
+        applied = self.subset_editor.applied
+        if applied is None:
+            self.subset_editor.info.setText("")
+            return None
+        ref_tokens, query_tokens = applied
+        ref_names = set(self.reference.names)
+
+        def ref_lookup(token: str) -> str | None:
+            # Lineage, cell name, or Alyssa's spelling without the "p" (m4DL for pm4DL).
+            lookup = self.name_to_lineage
+            for name in (token, lookup.get(token), lookup.get(f"p{token}")):
+                if name in ref_names:
+                    return name
+            return None
+
+        # Query points by their own name, then display label, then cell name.
+        query_aliases: dict[str, str] = {}
+        names, labels = self.query.points.names, self.query.labels
+        for aliases in (names, labels, [self.query.cell_name(n) for n in names]):
+            for alias, name in zip(aliases, names, strict=True):
+                if alias is not None:
+                    query_aliases.setdefault(alias, name)
+
+        def query_lookup(token: str) -> str | None:
+            return query_aliases.get(token) or query_aliases.get(f"p{token}")
+
+        ref_found, ref_missing = _resolve_names(ref_tokens, ref_lookup)
+        query_found, query_missing = _resolve_names(query_tokens, query_lookup)
+        lines = [f"Reference: {len(ref_found)} cells", f"Query: {len(query_found)} points"]
+        if ref_missing:
+            lines[0] += f" · not found at this timepoint: {', '.join(ref_missing)}"
+        if query_missing:
+            lines[1] += f" · not found: {', '.join(query_missing)}"
+        self.subset_editor.info.setText("\n".join(lines))
+        return ref_found, query_found
+
+    def _apply_subset_visibility(self) -> None:
+        """Show the subset layers while the subset is on; hide the rest if "show only"."""
+        on = self.subset_editor.is_on()
+        self.subset_section.set_title_suffix("(on)" if on else "")
+        only = on and self.subset_editor.show_only.isChecked()
+        for layer in (self.ref_subset_layer, self.query_subset_layer):
+            layer.visible = on
+        for layer in (
+            self.ref_context_layer, self.ref_target_layer, self.ref_intestine_layer,
+            self.query_layer,
+        ):  # fmt: skip
+            layer.visible = not only
 
     def _reset_adjustments(self) -> None:
         for box in [*self.rotation, *self.translation, self.scale]:
@@ -751,13 +1019,18 @@ class AlignPharynxWidget(QWidget):
         moved = self.scale.value() * rot.apply(pos - center) + center + shift
         return PointSet(self.fitted.names, moved)
 
+    def _on_method_changed(self) -> None:
+        self.arcade_seeds.setEnabled(self.method_combo.currentText() != _METHOD_NEAREST)
+        self._update()
+
     def _match_neighbor_distance(
         self, aligned: PointSet, candidates: PointSet, transform: Literal["log"] | None
     ) -> list[tuple[str | None, str | None]]:
         """FAQ matching of `candidates` to `self.targets` on pairwise distances, with seeds.
 
-        The seeds are the query's anchors plus its FAQ seeds (any missing from either side at
-        these timepoints are skipped). They're added to both sides and pinned, so they anchor
+        The seeds are the query's anchors plus, if "Use anterior arcade seeds" is checked, its
+        FAQ seeds (any missing from either side at these timepoints are skipped, and with a
+        subset, any FAQ seed in it). They're added to both sides and pinned, so they anchor
         the neighborhood structure without being matchable to anything else; their pairs are
         dropped from the result. Only distances *within* each point set are used, so rotation,
         shift and mirroring don't change the result (and with raw distances, neither does
@@ -766,10 +1039,17 @@ class AlignPharynxWidget(QWidget):
         anchor_queries, anchor_refs = {q for q, _ in self.anchors}, {r for _, r in self.anchors}
         extra_seeds = [
             (q, r)
-            for q, r in self.query.faq_seeds
+            for q, r in (self.query.faq_seeds if self.arcade_seeds.isChecked() else [])
             if q in aligned.names and r in self.reference.names
             and q not in anchor_queries and r not in anchor_refs
         ]  # fmt: skip
+        if self.subset is not None:
+            # Cells picked for matching are what's being tested, so they aren't pinned.
+            extra_seeds = [
+                (q, r)
+                for q, r in extra_seeds
+                if q not in candidates.names and r not in self.targets.names
+            ]
         seeds = [*self.anchors, *extra_seeds]
         seed_queries = {q for q, _ in seeds}
         query = aligned.filter_to(set(candidates.names) | seed_queries)
@@ -785,14 +1065,22 @@ class AlignPharynxWidget(QWidget):
         anchor_pos = np.array([aligned.positions[aligned.get_idx(q)] for q, _ in self.anchors])
         self.query_anchor_layer.data = _zyx(anchor_pos)
 
-        # Targets are pharyngeal only, so neither the anchors nor the query's intestine
-        # points can be matched to one.
+        if self.subset is not None:
+            query_subset = aligned.filter_to(set(self.subset[1]))
+            self.query_subset_layer.data = _zyx(query_subset.positions)
+
+        # Anchors are already identified, so they aren't matched. Without a subset, the
+        # targets are pharyngeal only, so the query's intestine points aren't matched either.
         anchor_names = {q for q, _ in self.anchors}
-        candidates = aligned.filter_to(
-            set(aligned.names) - anchor_names - self.query.intestine_names
-        )
+        if self.subset is None:
+            pool = set(aligned.names) - self.query.intestine_names
+        else:
+            pool = set(self.subset[1])
+        candidates = aligned.filter_to(pool - anchor_names)
         method = self.method_combo.currentText()
-        if method == _METHOD_NEAREST:
+        if not candidates.names or not self.targets.names:
+            matching = []
+        elif method == _METHOD_NEAREST:
             matching = match_closest_nodes(candidates, self.targets)
         else:
             transform = "log" if method == _METHOD_FAQ_LOG else None
@@ -805,7 +1093,7 @@ class AlignPharynxWidget(QWidget):
             target_pos = self.targets.positions[self.targets.get_idx(lineage)]
             query_pos = candidates.positions[candidates.get_idx(query)]
             distance = float(np.linalg.norm(query_pos - target_pos))
-            cell = self.target_lineages[lineage]
+            cell = self._cell(lineage)
             query_name = self.query.cell_name(query)
             rows.append(
                 {
@@ -820,7 +1108,7 @@ class AlignPharynxWidget(QWidget):
             )
             vectors.append([target_pos[::-1], (query_pos - target_pos)[::-1]])
             colors.append(_match_color(query_name, cell))
-        self.matches = pd.DataFrame(rows)
+        self.matches = pd.DataFrame(rows, columns=_MATCH_COLUMNS)
         self.match_layer.data = np.array(vectors).reshape(-1, 2, 3)
         if colors:
             self.match_layer.edge_color = colors
@@ -831,7 +1119,7 @@ class AlignPharynxWidget(QWidget):
         self.anchor_rows = pd.DataFrame(
             [
                 {
-                    "cell": self.target_lineages.get(r) or self.intestine.get(r, r),
+                    "cell": self._cell(r),
                     "lineage": r,
                     "query_point": q,
                     "query_label": labels[q],
@@ -855,7 +1143,10 @@ class AlignPharynxWidget(QWidget):
         )
 
     def _apply_text_offsets(self) -> None:
-        layers = [self.ref_target_layer, self.query_layer, self.ref_intestine_layer]
+        layers = [
+            self.ref_target_layer, self.query_layer, self.ref_intestine_layer,
+            self.ref_subset_layer, self.query_subset_layer,
+        ]  # fmt: skip
         for index, layer in enumerate(layers):
             layer.text.translation = self.name_offset_widget.offset(index, ndim=3)
 
@@ -876,9 +1167,12 @@ class AlignPharynxWidget(QWidget):
             "anchors": ";".join(f"{q}:{r}" for q, r in self.anchors),
             "mirror": self.mirror.isChecked(),
             "matching": self.method_combo.currentText(),
+            "arcade_seeds": self.arcade_seeds.isChecked(),
             **{f"rot_{a}_deg": b.value() for a, b in zip("xyz", self.rotation, strict=True)},
             **{f"shift_{a}_px": b.value() for a, b in zip("xyz", self.translation, strict=True)},
             "scale_mult": self.scale.value(),
+            "subset_reference": None if self.subset is None else ";".join(self.subset[0]),
+            "subset_query": None if self.subset is None else ";".join(self.subset[1]),
         }
         table = pd.concat(
             [self.anchor_rows.assign(anchor=True), self.matches.assign(anchor=False)],
@@ -933,7 +1227,10 @@ class AlignPharynxWidget(QWidget):
 
 def main() -> None:
     viewer = napari.Viewer(title="Align pharynx to WormGUIDES", ndisplay=3)
-    viewer.window.add_dock_widget(AlignPharynxWidget(viewer), name="Alignment")
+    scroll = QScrollArea()
+    scroll.setWidgetResizable(True)
+    scroll.setWidget(AlignPharynxWidget(viewer))
+    viewer.window.add_dock_widget(scroll, name="Alignment")
     napari.run()
 
 
