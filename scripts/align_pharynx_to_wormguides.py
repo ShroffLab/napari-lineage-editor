@@ -86,7 +86,12 @@ from scipy.spatial.transform import Rotation
 
 from napari_lineage_editor.data import load_points, registry
 from napari_lineage_editor.data._utils import to_local_path
-from napari_lineage_editor.widgets import NameOffsetWidget, parse_names
+from napari_lineage_editor.widgets import (
+    NAME_TEXT_BLENDING,
+    NameOffsetWidget,
+    darker,
+    parse_names,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -386,6 +391,16 @@ def _wormguides_source(
         ref_lineage=lambda lineage: lineage,
         units="px",
     )
+
+
+def _name_text(point_color: str) -> dict:
+    """Name labels in a darker shade of their points' color, drawn over the points."""
+    return {
+        "string": "{name}",
+        "color": darker(point_color),
+        "size": _TEXT_SIZE,
+        "blending": NAME_TEXT_BLENDING,
+    }
 
 
 def _zyx(xyz: np.ndarray) -> np.ndarray:
@@ -764,12 +779,12 @@ class AlignPharynxWidget(QWidget):
         self.ref_target_layer = viewer.add_points(
             np.zeros((0, 3)), name="Reference targets", size=_POINT_SIZE,
             face_color=_TARGET_COLOR, features={"name": np.array([], dtype=str)},
-            text={"string": "{name}", "color": _TARGET_COLOR, "size": _TEXT_SIZE},
+            text=_name_text(_TARGET_COLOR),
         )  # fmt: skip
         self.ref_intestine_layer = viewer.add_points(
             np.zeros((0, 3)), name="Reference intestine", size=_POINT_SIZE,
             face_color=_REF_INTESTINE_COLOR, features={"name": np.array([], dtype=str)},
-            text={"string": "{name}", "color": _REF_INTESTINE_COLOR, "size": _TEXT_SIZE},
+            text=_name_text(_REF_INTESTINE_COLOR),
         )  # fmt: skip
         self.ref_anchor_layer = viewer.add_points(
             np.zeros((0, 3)), name="Reference anchors", size=_RING_SIZE,
@@ -778,7 +793,7 @@ class AlignPharynxWidget(QWidget):
         self.query_layer = viewer.add_points(
             np.zeros((0, 3)), name="Query (aligned)", size=_POINT_SIZE,
             face_color=_QUERY_POINT_COLOR, features={"name": np.array([], dtype=str)},
-            text={"string": "{name}", "color": _QUERY_POINT_COLOR, "size": _TEXT_SIZE},
+            text=_name_text(_QUERY_POINT_COLOR),
         )  # fmt: skip
         self.query_anchor_layer = viewer.add_points(
             np.zeros((0, 3)), name="Query anchors", size=_RING_SIZE,
@@ -788,14 +803,14 @@ class AlignPharynxWidget(QWidget):
             np.zeros((0, 3)), name="Subset: reference", size=_RING_SIZE,
             face_color="transparent", border_color=_REF_SUBSET_COLOR, border_width=0.25,
             features={"name": np.array([], dtype=str)},
-            text={"string": "{name}", "color": _REF_SUBSET_COLOR, "size": _TEXT_SIZE},
+            text=_name_text(_REF_SUBSET_COLOR),
             visible=False,
         )  # fmt: skip
         self.query_subset_layer = viewer.add_points(
             np.zeros((0, 3)), name="Subset: query", size=_RING_SIZE,
             face_color="transparent", border_color=_QUERY_SUBSET_COLOR, border_width=0.25,
             features={"name": np.array([], dtype=str)},
-            text={"string": "{name}", "color": _QUERY_SUBSET_COLOR, "size": _TEXT_SIZE},
+            text=_name_text(_QUERY_SUBSET_COLOR),
             visible=False,
         )  # fmt: skip
         self.match_layer = viewer.add_vectors(

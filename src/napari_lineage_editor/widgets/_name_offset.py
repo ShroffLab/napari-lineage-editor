@@ -1,10 +1,27 @@
 from __future__ import annotations
 
+import numpy as np
+from napari.utils.colormaps.standardize_color import transform_color
 from psygnal import Signal
 from qtpy.QtWidgets import QDoubleSpinBox, QFormLayout, QGroupBox
 
 _DEFAULT_MAGNITUDE = 2.0
 _MAX_MAGNITUDE = 50.0
+_DARKER_FACTOR = 0.6
+
+# Text blending for name labels: drawn over the points rather than hidden behind them in 3D.
+NAME_TEXT_BLENDING = "translucent_no_depth"
+
+
+def darker(color: str, factor: float = _DARKER_FACTOR) -> np.ndarray:
+    """`color` as RGBA with its RGB scaled by `factor`, e.g. for name labels.
+
+    A darker shade of a points layer's color keeps its labels recognizably tied to it,
+    while staying readable where a label overlaps one of its own (brighter) points.
+    """
+    rgba = transform_color(color)[0].copy()
+    rgba[:3] *= factor
+    return rgba
 
 
 class NameOffsetWidget(QGroupBox):

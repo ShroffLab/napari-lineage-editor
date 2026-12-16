@@ -21,11 +21,13 @@ from qtpy.QtWidgets import QVBoxLayout, QWidget
 
 from napari_lineage_editor.data import get_sulston, registry
 from napari_lineage_editor.widgets import (
+    NAME_TEXT_BLENDING,
     CellNavigatorWidget,
     CellSubsetWidget,
     EmbryoLoaderWidget,
     NameOffsetWidget,
     TreeViewControlWidget,
+    darker,
 )
 
 if TYPE_CHECKING:
@@ -170,7 +172,8 @@ class ViewWormguides(QWidget):
                 features={_NAME_FEATURE: names[mask].to_numpy()},
                 text={
                     "string": f"{{{_NAME_FEATURE}}}",
-                    "color": _SUBSET_COLOR,
+                    "color": darker(_SUBSET_COLOR),
+                    "blending": NAME_TEXT_BLENDING,
                     "translation": self._name_text_offset(index),
                 },
             )
@@ -324,13 +327,16 @@ class ViewWormguides(QWidget):
 
         `offset`/`color` are per-lineage (see `_name_text_offset`/
         `_VIEW_ONLY_NAME_TEXT_COLORS`), so the same cell's name in different
-        overlaid lineages doesn't render as indistinguishable stacked text.
+        overlaid lineages doesn't render as indistinguishable stacked text. The
+        label is drawn in a darker shade of `color` (see `darker`), over the points,
+        so it stays readable where it overlaps a point.
         """
         points_layer = tracks_viewer.tracking_layers.points_layer
         if points_layer is not None:
             points_layer.text = "Name"
             points_layer.text.translation = offset
-            points_layer.text.color = color
+            points_layer.text.color = darker(color)
+            points_layer.text.blending = NAME_TEXT_BLENDING
 
     def configure(self):
         tv = TracksViewer.get_instance(self.viewer)

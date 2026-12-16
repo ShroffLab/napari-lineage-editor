@@ -29,7 +29,12 @@ from pydantic import ValidationError
 from qtpy.QtWidgets import QCheckBox, QComboBox, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from napari_lineage_editor.data import load_images, load_points, registry
-from napari_lineage_editor.widgets import CellSubsetWidget, NameOffsetWidget
+from napari_lineage_editor.widgets import (
+    NAME_TEXT_BLENDING,
+    CellSubsetWidget,
+    NameOffsetWidget,
+    darker,
+)
 
 if TYPE_CHECKING:
     from dataset_registry import Registry, Representation
@@ -43,7 +48,8 @@ _SMB_READ_THREADS = 4
 _POINTS_SIZE = 4
 _POINTS_TEXT_SIZE = 8
 # One per points layer, cycled -- as in view_wormguides.py, so the same cell's
-# name in different overlaid layers stays distinguishable.
+# name in different overlaid layers stays distinguishable. Labels are drawn in a darker
+# shade (see `darker`), so they stay readable over the (yellow) points.
 _NAME_TEXT_COLORS = ["white", "cyan", "magenta", "yellow", "orange"]
 _SUBSET_COLOR = "magenta"
 _SUBSET_SIZE = _POINTS_SIZE * 1.25
@@ -199,7 +205,8 @@ class PharynxLoaderWidget(QWidget):
                 features=layer.features[mask].reset_index(drop=True),
                 text={
                     "string": "{cell_name}",
-                    "color": _SUBSET_COLOR,
+                    "color": darker(_SUBSET_COLOR),
+                    "blending": NAME_TEXT_BLENDING,
                     "size": _POINTS_TEXT_SIZE,
                     "translation": self.name_offset_widget.offset(index, ndim=layer.ndim),
                 },
@@ -304,7 +311,8 @@ class PharynxLoaderWidget(QWidget):
             features=df[["cell_name"]] if has_names else None,
             text={
                 "string": "{cell_name}",
-                "color": _NAME_TEXT_COLORS[index % len(_NAME_TEXT_COLORS)],
+                "color": darker(_NAME_TEXT_COLORS[index % len(_NAME_TEXT_COLORS)]),
+                "blending": NAME_TEXT_BLENDING,
                 "size": _POINTS_TEXT_SIZE,
                 "translation": self.name_offset_widget.offset(index, ndim=3),
             }

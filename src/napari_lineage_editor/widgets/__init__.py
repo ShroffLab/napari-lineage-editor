@@ -4,11 +4,12 @@ from ._cell_subset import CellSubsetWidget, parse_names
 from ._compare import ComparisonWidget
 from ._crop import CropWidget
 from ._drift_navigator import DriftNavigatorWidget
-from ._name_offset import NameOffsetWidget
+from ._name_offset import NAME_TEXT_BLENDING, NameOffsetWidget, darker
 from ._select_data import EmbryoLoaderWidget
 from ._tree_view_control import TreeViewControlWidget
 
 __all__ = [
+    "NAME_TEXT_BLENDING",
     "CellNavigatorWidget",
     "CellSubsetWidget",
     "ComparisonWidget",
@@ -18,5 +19,6 @@ __all__ = [
     "EmbryoLoaderWidget",
     "NameOffsetWidget",
     "TreeViewControlWidget",
+    "darker",
     "parse_names",
 ]
