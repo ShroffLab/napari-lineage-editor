@@ -1111,7 +1111,13 @@ class AlignPharynxWidget(QWidget):
         self.matches = pd.DataFrame(rows, columns=_MATCH_COLUMNS)
         self.match_layer.data = np.array(vectors).reshape(-1, 2, 3)
         if colors:
-            self.match_layer.edge_color = colors
+            # The edge_color event redraws with the layer's cached in-view indices, which can
+            # still be from the previous (longer) data -- e.g. while the layer is hidden, napari
+            # skips its refresh -- and index past the new colors. So set the colors silently and
+            # refresh, which recomputes the in-view indices first (or on being shown again).
+            with self.match_layer.events.edge_color.blocker():
+                self.match_layer.edge_color = colors
+            self.match_layer.refresh()
 
         anchor_ref = np.array([ref.positions[ref.get_idx(r)] for _, r in self.anchors])
         anchor_distances = np.linalg.norm(anchor_pos - anchor_ref, axis=1)
