@@ -1,5 +1,6 @@
 from ._cell_id import EditCellNamesWidget
 from ._cell_navigator import CellNavigatorWidget
+from ._cell_subset import CellSubsetWidget, parse_names
 from ._compare import ComparisonWidget
 from ._crop import CropWidget
 from ._drift_navigator import DriftNavigatorWidget
@@ -9,6 +10,7 @@ from ._tree_view_control import TreeViewControlWidget
 
 __all__ = [
     "CellNavigatorWidget",
+    "CellSubsetWidget",
     "ComparisonWidget",
     "CropWidget",
     "DriftNavigatorWidget",
@@ -16,4 +18,5 @@ __all__ = [
     "EmbryoLoaderWidget",
     "NameOffsetWidget",
     "TreeViewControlWidget",
+    "parse_names",
 ]

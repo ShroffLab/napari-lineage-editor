@@ -8,11 +8,11 @@ is a WormGUIDES embryo. Each WormGUIDES embryo's timepoint can be picked within
 every anchor cell).
 
 Starts from a similarity fit to anchor cells -- by default five (hyp4, M4, int5L, int5R,
-int9L), but the "Anchors" box lets you pick any (query point, reference point) pairs from the
-points that exist in each set (at least 3); picking a query point whose name is known fills
-in its reference point. Then it lets you nudge the alignment by hand -- rotation about each axis,
-translation, overall
-scale, and a left/right mirror -- while the matching of the remaining (non-anchor) query
+int9L), but the "Anchors" text box takes any (query point, reference point) pairs, one per
+line (pasted, or added from dropdowns of the existing points; at least 3). Picking a query
+point whose name is known fills in its reference point. Then it lets you nudge the
+alignment by hand -- rotation about each axis, translation, overall scale, and a left/right
+mirror -- while the matching of the remaining (non-anchor) query
 points to the reference's target pharynx cells is recomputed live and drawn as lines from
 each target cell to its match.
 
@@ -32,10 +32,11 @@ rather than matched). FAQ only compares distances within each point set, so
 rotation, shift and mirroring don't change which cells it pairs -- they only move where the
 lines are drawn. Scale does matter for the log-compressed version.
 
-"Match only a subset" limits the matching to pasted lists of reference cells and query points
-(names or lineages, one per line or comma/tab separated) -- any N reference cells against any
-M query points, intestine included. The subsets get their own ringed, labeled layers, and
-"Show only subset cells" hides the full reference and query layers.
+The "Subset" section takes pasted lists of reference cells and query points (names or
+lineages, one per line or comma/tab separated), drawn in their own ringed, labeled layers.
+Two independent toggles use them: "Match only these cells" limits the matching to them --
+any N reference cells against any M query points, intestine included -- and "Show only
+subset cells" hides the full reference and query layers.
 
 Match lines are colored by the query's own name for the matched point: green if it's the
 target cell, red if it's a different cell, yellow if the point is unnamed. For Alyssa's
@@ -85,7 +86,7 @@ from scipy.spatial.transform import Rotation
 
 from napari_lineage_editor.data import load_points, registry
 from napari_lineage_editor.data._utils import to_local_path
-from napari_lineage_editor.widgets import NameOffsetWidget
+from napari_lineage_editor.widgets import NameOffsetWidget, parse_names
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -163,9 +164,6 @@ _QUERY_INTESTINE_POINT_COLOR = "green"
 _REF_SUBSET_COLOR = "magenta"
 _QUERY_SUBSET_COLOR = "white"
 
-# Pasted name lists: one name per line, or separated by commas, semicolons or tabs.
-_NAME_SEPARATORS = re.compile(r"[,;\t\n\r]+")
-
 _MATCH_COLUMNS = [
     "cell", "lineage", "query_point", "query_label", "query_name_agrees", "distance",
     "distance_over_nn_spacing",
@@ -233,10 +231,33 @@ def _lineage_label(lineage: str, name: str) -> str:
     return lineage if name == lineage else f"{name} ({lineage})"
 
 
-def _parse_names(text: str) -> list[str]:
-    """Names pasted one per line, or separated by commas, semicolons or tabs."""
-    chunks = (chunk.strip().strip("\"'") for chunk in _NAME_SEPARATORS.split(text))
-    return [chunk for chunk in chunks if chunk]
+_RECORD_SEPARATORS = re.compile(r"[;\n\r]+")
+_PAIR_SEPARATOR = re.compile(r"\s*(?:→|->|=>|\t|,|:)\s*")
+
+
+def _parse_pairs(text: str) -> tuple[list[tuple[str, str]], list[str]]:
+    """Anchor pairs, one per line (or `;`-separated), as (query, reference) tokens.
+
+    Each record is split on →, ->, =>, tab, comma or colon, else on whitespace if that gives
+    exactly two names. A single name is used for both sides. Returns the pairs and the
+    records that couldn't be split into one or two names.
+    """
+    pairs, bad = [], []
+    for record in _RECORD_SEPARATORS.split(text):
+        record = record.strip()
+        if not record:
+            continue
+        parts = [part.strip().strip("\"'") for part in _PAIR_SEPARATOR.split(record)]
+        parts = [part for part in parts if part]
+        if len(parts) == 1 and len(parts[0].split()) == 2:
+            parts = parts[0].split()
+        if len(parts) == 1:
+            parts = parts * 2
+        if len(parts) == 2:
+            pairs.append((parts[0], parts[1]))
+        else:
+            bad.append(record)
+    return pairs, bad
 
 
 def _resolve_names(
@@ -458,117 +479,121 @@ class CollapsibleSection(QWidget):
 
 
 class AnchorEditor(QWidget):
-    """Editable list of (query point, reference point) anchor pairs, picked from the points.
+    """Anchor (query point, reference point) pairs as editable text, one pair per line.
 
-    Choosing a query point fills in the reference point it's known to be, if any (via the
-    `suggest` callback passed to `set_query`). Emits `changed` on any edit.
+    Pairs can be pasted (e.g. "M4 → MSpaaaaaa", see `_parse_pairs`) or added from the two
+    dropdowns, where choosing a query point fills in the reference point it's known to be, if
+    any (via the `suggest` callback passed to `set_query`). Typed edits take effect on
+    "Apply"; "Add" and "Default anchors" apply right away. Emits `changed` when applied.
     """
 
     changed = Signal()
 
-    def __init__(self) -> None:
+    def __init__(self, ref_token: Callable[[str], str]) -> None:
         super().__init__()
-        self._query_items: list[tuple[str, str]] = []
-        self._ref_items: list[tuple[str, str]] = []
+        self._ref_token = ref_token
+        self._query_token: Callable[[str], str] = lambda name: name
         self._suggest: Callable[[str], str | None] = lambda _: None
         self._defaults: list[tuple[str, str]] = []
-        self._rows: list[tuple[QWidget, QComboBox, QComboBox]] = []
+        self._applied = ""
 
-        self._rows_layout = QVBoxLayout()
-        self._rows_layout.setContentsMargins(0, 0, 0, 0)
-        add_button = QPushButton("Add anchor")
+        self.text_edit = QPlainTextEdit()
+        self.text_edit.setPlaceholderText("One pair per line, e.g.\nM4 → MSpaaaaaa\nint5L, Ealpp")
+        self.text_edit.setMaximumHeight(110)
+        self.text_edit.setToolTip(
+            "One anchor per line: query point, then reference cell, separated by →, ->, tab, "
+            "comma or colon (or a space). A single name means the same cell on both sides. "
+            "Cell names or lineages both work. Lines can also be separated by semicolons, so "
+            'an exported "anchors" column pastes straight in.'
+        )
+        self.query_box, self.ref_box = _point_combo(), _point_combo()
+        add_button = QPushButton("Add")
+        add_button.setToolTip("Append the pair picked in the dropdowns")
+        apply_button = QPushButton("Apply")
         default_button = QPushButton("Default anchors")
+        self.info = QLabel()
+        self.info.setWordWrap(True)
+
+        add_row = QHBoxLayout()
+        add_row.addWidget(self.query_box, 1)
+        add_row.addWidget(QLabel("→"))
+        add_row.addWidget(self.ref_box, 1)
+        add_row.addWidget(add_button)
         buttons = QHBoxLayout()
-        buttons.addWidget(add_button)
+        buttons.addWidget(apply_button)
         buttons.addWidget(default_button)
         layout = QVBoxLayout()
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(QLabel("Anchors (query → reference)"))
-        layout.addLayout(self._rows_layout)
+        layout.addWidget(self.text_edit)
+        layout.addLayout(add_row)
         layout.addLayout(buttons)
+        layout.addWidget(self.info)
         self.setLayout(layout)
 
-        add_button.clicked.connect(lambda: self._add_row(None, None))
+        self.query_box.currentIndexChanged.connect(self._on_query_picked)
+        add_button.clicked.connect(self._add_picked)
+        apply_button.clicked.connect(self._apply)
         default_button.clicked.connect(lambda: self.set_anchors(self._defaults, emit=True))
+
+    @property
+    def applied(self) -> tuple[list[tuple[str, str]], list[str]]:
+        """The applied (query token, reference token) pairs, and any unparsable lines."""
+        return _parse_pairs(self._applied)
 
     def set_query(
         self,
         items: list[tuple[str, str]],
         suggest: Callable[[str], str | None],
+        query_token: Callable[[str], str],
         defaults: list[tuple[str, str]],
     ) -> None:
-        """Set the query's (name, label) choices, the reference suggestion and the defaults."""
-        self._query_items = items
+        """Set the query's (name, label) dropdown choices, the reference suggestion, how a
+        query point is written in the text, and the default anchors."""
         self._suggest = suggest
+        self._query_token = query_token
         self._defaults = defaults
-        for _, query_box, _ in self._rows:
-            _fill_combo(query_box, items, query_box.currentData())
+        _fill_combo(self.query_box, items, None)
 
     def set_reference(self, items: list[tuple[str, str]]) -> None:
-        """Set the reference's (name, label) choices, keeping the current picks."""
-        self._ref_items = items
-        for _, _, ref_box in self._rows:
-            _fill_combo(ref_box, items, ref_box.currentData())
+        """Set the reference's (name, label) dropdown choices."""
+        _fill_combo(self.ref_box, items, self.ref_box.currentData())
 
     def set_anchors(self, pairs: list[tuple[str, str]], emit: bool = False) -> None:
-        for row, _, _ in self._rows:
-            row.deleteLater()
-        self._rows = []
-        for query, ref in pairs:
-            self._add_row(query, ref, emit=False)
-        if emit:
-            self.changed.emit()
+        """Replace the text with (query name, reference lineage) `pairs`, and apply it."""
+        self.text_edit.setPlainText("\n".join(self._line(q, r) for q, r in pairs))
+        self._apply(emit=emit)
 
-    def anchors(self) -> list[tuple[str, str]]:
-        """The rows with both sides picked, as (query name, reference name)."""
-        pairs = [(q.currentData(), r.currentData()) for _, q, r in self._rows]
-        return [(q, r) for q, r in pairs if q is not None and r is not None]
+    def _line(self, query: str, ref: str) -> str:
+        return f"{self._query_token(query)} → {self._ref_token(ref)}"
 
-    def _add_row(self, query: str | None, ref: str | None, emit: bool = True) -> None:
-        row = QWidget()
-        query_box, ref_box = _point_combo(), _point_combo()
-        _fill_combo(query_box, self._query_items, query)
-        _fill_combo(ref_box, self._ref_items, ref)
-        remove = QPushButton("✕")
-        remove.setFixedWidth(28)
-        remove.setToolTip("Remove this anchor")
-        layout = QHBoxLayout()
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(query_box, 1)
-        layout.addWidget(QLabel("→"))
-        layout.addWidget(ref_box, 1)
-        layout.addWidget(remove)
-        row.setLayout(layout)
-        self._rows_layout.addWidget(row)
-        self._rows.append((row, query_box, ref_box))
-
-        query_box.currentIndexChanged.connect(lambda: self._on_query_picked(query_box, ref_box))
-        ref_box.currentIndexChanged.connect(self.changed.emit)
-        remove.clicked.connect(lambda: self._remove_row(row))
-        if emit:
-            self.changed.emit()
-
-    def _on_query_picked(self, query_box: QComboBox, ref_box: QComboBox) -> None:
-        query = query_box.currentData()
+    def _on_query_picked(self) -> None:
+        query = self.query_box.currentData()
         suggestion = None if query is None else self._suggest(query)
-        if suggestion is not None and ref_box.findData(suggestion) >= 0:
-            ref_box.blockSignals(True)
-            ref_box.setCurrentIndex(ref_box.findData(suggestion))
-            ref_box.blockSignals(False)
-        self.changed.emit()
+        if suggestion is not None and self.ref_box.findData(suggestion) >= 0:
+            self.ref_box.setCurrentIndex(self.ref_box.findData(suggestion))
 
-    def _remove_row(self, row: QWidget) -> None:
-        self._rows = [r for r in self._rows if r[0] is not row]
-        row.deleteLater()
-        self.changed.emit()
+    def _add_picked(self) -> None:
+        query, ref = self.query_box.currentData(), self.ref_box.currentData()
+        if query is None or ref is None:
+            return
+        text = self.text_edit.toPlainText().rstrip("\n")
+        self.text_edit.setPlainText(f"{text}\n{self._line(query, ref)}".lstrip("\n"))
+        self._apply()
+
+    def _apply(self, emit: bool = True) -> None:
+        self._applied = self.text_edit.toPlainText()
+        if emit:
+            self.changed.emit()
 
 
 class SubsetEditor(QWidget):
-    """Fields for pasting the reference cells and query points to match among.
+    """Fields for pasting a subset of reference cells and query points.
 
-    The pasted lists only take effect on "Apply" (or on checking "Match only these cells");
-    `changed` is emitted then, and `visibility_changed` when "Show only subset cells" is
-    toggled.
+    The subset is always drawn in its own layers. Two independent toggles use it: "Match only
+    these cells" limits the matching to it, and "Show only subset cells" hides the full point
+    layers. The pasted lists take effect on "Apply"; `changed` is emitted then and when the
+    matching toggle flips, and `visibility_changed` when "Show only subset cells" flips.
     """
 
     changed = Signal()
@@ -579,8 +604,9 @@ class SubsetEditor(QWidget):
         self.enabled = QCheckBox("Match only these cells")
         self.setToolTip(
             "Paste names one per line, or separated by commas, semicolons or tabs. Cell names "
-            "(e.g. MI, m4DL / pm4DL) or lineages both work. Only these cells are matched; the "
-            "anchors stay pinned for the fit."
+            '(e.g. MI, m4DL / pm4DL) or lineages both work. With "Match only these cells", '
+            'only these are matched (the anchors stay pinned for the fit); "Show only subset '
+            "cells\" just changes what's drawn."
         )
         self.reference_edit = QPlainTextEdit()
         self.reference_edit.setPlaceholderText("Reference cells, e.g.\nMI\nm1DL\nI2L")
@@ -593,45 +619,35 @@ class SubsetEditor(QWidget):
         self.info = QLabel()
         self.info.setWordWrap(True)
 
-        self._fields = [self.reference_edit, self.query_edit, self.apply_button, self.show_only]
-        self._set_fields_enabled(False)
-
         layout = QVBoxLayout()
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(self.enabled)
         layout.addWidget(QLabel("Reference cells"))
         layout.addWidget(self.reference_edit)
         layout.addWidget(QLabel("Query points"))
         layout.addWidget(self.query_edit)
         layout.addWidget(self.apply_button)
-        layout.addWidget(self.show_only)
         layout.addWidget(self.info)
+        layout.addWidget(self.enabled)
+        layout.addWidget(self.show_only)
         self.setLayout(layout)
 
         self._applied = ("", "")
         self.apply_button.clicked.connect(self._apply)
-        self.enabled.toggled.connect(self._set_fields_enabled)
-        self.enabled.toggled.connect(lambda _checked: self._apply())
+        self.enabled.toggled.connect(lambda _checked: self.changed.emit())
         self.show_only.toggled.connect(lambda _checked: self.visibility_changed.emit())
 
     @property
-    def applied(self) -> tuple[list[str], list[str]] | None:
-        """The applied (reference, query) name tokens, or None if the box is unchecked."""
-        if not self.is_on():
-            return None
-        return _parse_names(self._applied[0]), _parse_names(self._applied[1])
+    def applied(self) -> tuple[list[str], list[str]]:
+        """The applied (reference, query) name tokens."""
+        return parse_names(self._applied[0]), parse_names(self._applied[1])
 
     def is_on(self) -> bool:
+        """Whether the matching is limited to the subset."""
         return self.enabled.isChecked()
-
-    def _set_fields_enabled(self, enabled: bool) -> None:
-        for field in self._fields:
-            field.setEnabled(enabled)
 
     def _apply(self) -> None:
         self._applied = (self.reference_edit.toPlainText(), self.query_edit.toPlainText())
         self.changed.emit()
-        self.visibility_changed.emit()
 
 
 class AlignPharynxWidget(QWidget):
@@ -649,8 +665,10 @@ class AlignPharynxWidget(QWidget):
         """One row per anchor pair, in the same columns as `self.matches` (for export)."""
         self.anchors: list[tuple[str, str]] = []
         """The anchor pairs used in the current fit (the editor's, present in both sets)."""
+        self.subset_lists: tuple[list[str], list[str]] = ([], [])
+        """The resolved pasted subset (reference lineages, query points); drawn always."""
         self.subset: tuple[list[str], list[str]] | None = None
-        """The resolved (reference lineages, query points) to match among, if limited."""
+        """`subset_lists` if the matching is limited to it, else None."""
 
         # --- controls
         self.query_combo = QComboBox()
@@ -661,7 +679,7 @@ class AlignPharynxWidget(QWidget):
         self.time_box = _time_box()
 
         self.mirror = QCheckBox("Mirror query (flip x) before fitting")
-        self.anchor_editor = AnchorEditor()
+        self.anchor_editor = AnchorEditor(ref_token=self._ref_token)
         self.subset_editor = SubsetEditor()
         self.method_combo = QComboBox()
         self.method_combo.addItems([_METHOD_NEAREST, _METHOD_FAQ, _METHOD_FAQ_LOG])
@@ -705,9 +723,7 @@ class AlignPharynxWidget(QWidget):
         self.status.setWordWrap(True)
         self.name_offset_widget = NameOffsetWidget(magnitude=_NAME_OFFSET)
 
-        self.subset_section = CollapsibleSection(
-            "Match only a subset", [self.subset_editor], expanded=False
-        )
+        self.subset_section = CollapsibleSection("Subset", [self.subset_editor], expanded=False)
         sections = [
             CollapsibleSection(
                 "Datasets",
@@ -866,7 +882,10 @@ class AlignPharynxWidget(QWidget):
             ),
             key=lambda item: item[1].lower(),
         )
-        self.anchor_editor.set_query(items, self.query.ref_lineage, self.query.anchors)
+        self.query_aliases = self._build_query_aliases()
+        self.anchor_editor.set_query(
+            items, self.query.ref_lineage, self._query_token, self.query.anchors
+        )
         if reset_anchors:
             self.anchor_editor.set_anchors(self.query.anchors)
 
@@ -900,15 +919,74 @@ class AlignPharynxWidget(QWidget):
         self.spacing = median_nn_spacing(ref.positions)
         self._refit()
 
+    def _build_query_aliases(self) -> dict[str, str]:
+        """Query point by its own name, else display label, else cell name (first wins)."""
+        aliases: dict[str, str] = {}
+        names, labels = self.query.points.names, self.query.labels
+        for alias_list in (names, labels, [self.query.cell_name(n) for n in names]):
+            for alias, name in zip(alias_list, names, strict=True):
+                if alias is not None:
+                    aliases.setdefault(alias, name)
+        return aliases
+
+    def _query_lookup(self, token: str) -> str | None:
+        """The query point a pasted name refers to, if any (also tries "p" + name)."""
+        for candidate in (token, token.replace(" ", "_")):
+            name = self.query_aliases.get(candidate) or self.query_aliases.get(f"p{candidate}")
+            if name is not None:
+                return name
+        return None
+
+    def _ref_lookup(self, token: str) -> str | None:
+        """The current reference lineage a pasted name refers to: a lineage, a cell name, or
+        Alyssa's spelling without the "p" (m4DL for pm4DL)."""
+        ref_names = set(self.reference.names)
+        lookup = self.name_to_lineage
+        for candidate in (token, token.replace(" ", "_")):
+            for name in (candidate, lookup.get(candidate), lookup.get(f"p{candidate}")):
+                if name in ref_names:
+                    return name
+        return None
+
+    def _query_token(self, name: str) -> str:
+        """How a query point is written in the anchor text: its label if that's unambiguous."""
+        label = self.query.labels[self.query.points.get_idx(name)]
+        return label if self.query_aliases.get(label) == name else name
+
+    def _ref_token(self, lineage: str) -> str:
+        """How a reference lineage is written in the anchor text: its cell name if unique."""
+        name = self.lineage_names.get(lineage)
+        return name if name and self.name_to_lineage.get(name) == lineage else lineage
+
     def _valid_anchors(self) -> list[tuple[str, str]]:
-        """The editor's anchors present in both point sets, each point used at most once."""
-        query_names, ref_names = set(self.query.points.names), set(self.reference.names)
-        used_query, used_ref, valid = set(), set(), []
-        for q, r in self.anchor_editor.anchors():
-            if q in query_names and r in ref_names and q not in used_query and r not in used_ref:
+        """The editor's applied anchors resolved to (query point, reference lineage), present
+        in both point sets, each point used at most once. Reports problems under the editor.
+
+        A reference name that can't be found falls back to the query point's known lineage,
+        so a single name (e.g. "hyp4_ABarpapapa") works for Alyssa's named points.
+        """
+        pairs, unparsed = self.anchor_editor.applied
+        used_query, used_ref, valid, problems = set(), set(), [], []
+        for q_token, r_token in pairs:
+            q = self._query_lookup(q_token)
+            r = self._ref_lookup(r_token)
+            if r is None and q is not None:
+                known = self.query.ref_lineage(q)
+                r = known if known in set(self.reference.names) else None
+            if q is None or r is None:
+                missing = [t for t, found in ((q_token, q), (r_token, r)) if found is None]
+                problems.append(f"{q_token} → {r_token} (not found: {', '.join(missing)})")
+            elif q in used_query or r in used_ref:
+                problems.append(f"{q_token} → {r_token} (point already used)")
+            else:
                 valid.append((q, r))
                 used_query.add(q)
                 used_ref.add(r)
+        problems += [f"{line} (couldn't read)" for line in unparsed]
+        info = f"{len(valid)} anchors in use"
+        if problems:
+            info += " · skipped:\n" + "\n".join(problems)
+        self.anchor_editor.info.setText(info)
         return valid
 
     def _refit(self) -> None:
@@ -929,56 +1007,36 @@ class AlignPharynxWidget(QWidget):
 
         # Anchor cells (e.g. M4) are already identified, so they aren't matched.
         ref = self.reference
-        self.subset = self._resolve_subset()
+        self.subset_lists = self._resolve_subset()
+        self.subset = self.subset_lists if self.subset_editor.is_on() else None
         target_lineages = set(self.target_lineages) if self.subset is None else set(self.subset[0])
         self.targets = ref.filter_to(target_lineages - {r for _, r in anchors})
         self.ref_anchor_layer.data = _zyx(ref.positions[[ref.get_idx(r) for _, r in anchors]])
 
-        ref_subset = ref.filter_to(set(self.subset[0]) if self.subset else set())
+        ref_subset = ref.filter_to(set(self.subset_lists[0]))
         self.ref_subset_layer.data = _zyx(ref_subset.positions)
         self.ref_subset_layer.features = {"name": [self._cell(n) for n in ref_subset.names]}
-        query_subset = self.query.points.filter_to(set(self.subset[1]) if self.subset else set())
+        query_subset = self.query.points.filter_to(set(self.subset_lists[1]))
         labels = dict(zip(self.query.points.names, self.query.labels, strict=True))
         # Positions are filled in by `_update`; the count must match now so features attach.
         self.query_subset_layer.data = np.zeros((len(query_subset.names), 3))
         self.query_subset_layer.features = {"name": [labels[n] for n in query_subset.names]}
+        self._apply_subset_visibility()
         self._update()
 
     def _cell(self, lineage: str) -> str:
         """A reference lineage's cell name (spelled like `TARGET_CELLS`), or the lineage."""
         return self.target_lineages.get(lineage) or self.lineage_names.get(lineage, lineage)
 
-    def _resolve_subset(self) -> tuple[list[str], list[str]] | None:
+    def _resolve_subset(self) -> tuple[list[str], list[str]]:
         """The subset editor's pasted names as (reference lineages, query points) present at
-        the current timepoints, or None if the subset box is off. Reports misses in the box."""
-        applied = self.subset_editor.applied
-        if applied is None:
+        the current timepoints. Reports misses in the box."""
+        ref_tokens, query_tokens = self.subset_editor.applied
+        if not ref_tokens and not query_tokens:
             self.subset_editor.info.setText("")
-            return None
-        ref_tokens, query_tokens = applied
-        ref_names = set(self.reference.names)
-
-        def ref_lookup(token: str) -> str | None:
-            # Lineage, cell name, or Alyssa's spelling without the "p" (m4DL for pm4DL).
-            lookup = self.name_to_lineage
-            for name in (token, lookup.get(token), lookup.get(f"p{token}")):
-                if name in ref_names:
-                    return name
-            return None
-
-        # Query points by their own name, then display label, then cell name.
-        query_aliases: dict[str, str] = {}
-        names, labels = self.query.points.names, self.query.labels
-        for aliases in (names, labels, [self.query.cell_name(n) for n in names]):
-            for alias, name in zip(aliases, names, strict=True):
-                if alias is not None:
-                    query_aliases.setdefault(alias, name)
-
-        def query_lookup(token: str) -> str | None:
-            return query_aliases.get(token) or query_aliases.get(f"p{token}")
-
-        ref_found, ref_missing = _resolve_names(ref_tokens, ref_lookup)
-        query_found, query_missing = _resolve_names(query_tokens, query_lookup)
+            return [], []
+        ref_found, ref_missing = _resolve_names(ref_tokens, self._ref_lookup)
+        query_found, query_missing = _resolve_names(query_tokens, self._query_lookup)
         lines = [f"Reference: {len(ref_found)} cells", f"Query: {len(query_found)} points"]
         if ref_missing:
             lines[0] += f" · not found at this timepoint: {', '.join(ref_missing)}"
@@ -988,12 +1046,13 @@ class AlignPharynxWidget(QWidget):
         return ref_found, query_found
 
     def _apply_subset_visibility(self) -> None:
-        """Show the subset layers while the subset is on; hide the rest if "show only"."""
-        on = self.subset_editor.is_on()
-        self.subset_section.set_title_suffix("(on)" if on else "")
-        only = on and self.subset_editor.show_only.isChecked()
+        """Show the subset layers when there's a subset; hide the rest if "show only"."""
+        matching, only = self.subset_editor.is_on(), self.subset_editor.show_only.isChecked()
+        states = [s for s, on in (("matching", matching), ("showing only", only)) if on]
+        self.subset_section.set_title_suffix(f"({', '.join(states)})" if states else "")
+        has_subset = any(self.subset_lists)
         for layer in (self.ref_subset_layer, self.query_subset_layer):
-            layer.visible = on
+            layer.visible = has_subset
         for layer in (
             self.ref_context_layer, self.ref_target_layer, self.ref_intestine_layer,
             self.query_layer,
@@ -1065,9 +1124,8 @@ class AlignPharynxWidget(QWidget):
         anchor_pos = np.array([aligned.positions[aligned.get_idx(q)] for q, _ in self.anchors])
         self.query_anchor_layer.data = _zyx(anchor_pos)
 
-        if self.subset is not None:
-            query_subset = aligned.filter_to(set(self.subset[1]))
-            self.query_subset_layer.data = _zyx(query_subset.positions)
+        query_subset = aligned.filter_to(set(self.subset_lists[1]))
+        self.query_subset_layer.data = _zyx(query_subset.positions)
 
         # Anchors are already identified, so they aren't matched. Without a subset, the
         # targets are pharyngeal only, so the query's intestine points aren't matched either.
@@ -1233,6 +1291,9 @@ class AlignPharynxWidget(QWidget):
 
 def main() -> None:
     viewer = napari.Viewer(title="Align pharynx to WormGUIDES", ndisplay=3)
+    # Everything is in WormGUIDES coordinates; same orientation as view_wormguides.py, so the
+    # embryo isn't shown mirrored.
+    viewer.scene.camera.orientation = ("away", "down", "right")
     scroll = QScrollArea()
     scroll.setWidgetResizable(True)
     scroll.setWidget(AlignPharynxWidget(viewer))

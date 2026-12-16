@@ -1,15 +1,28 @@
+"""View and edit WormGUIDES lineages.
+
+The "Cell subset" box takes pasted cell names (lineages, or cell names such as "M4" via
+the lineage table) and rings/labels those cells in a "Subset: ..." layer per loaded lineage;
+"Show only subset cells" hides the lineages' full points layers. The subset layers are
+redrawn on Apply and on (re)loading lineages, not on every name edit.
+
+    uv run scripts/view_wormguides.py
+"""
+
 from __future__ import annotations
 
+from collections import defaultdict
 from typing import TYPE_CHECKING
 
 import dask
 import napari
+from celegans_cell_id import load_lineage_to_name
 from napari_track_edit.data_views import TracksViewer
 from qtpy.QtWidgets import QVBoxLayout, QWidget
 
 from napari_lineage_editor.data import get_sulston, registry
 from napari_lineage_editor.widgets import (
     CellNavigatorWidget,
+    CellSubsetWidget,
     EmbryoLoaderWidget,
     NameOffsetWidget,
     TreeViewControlWidget,
@@ -38,6 +51,22 @@ _POINTS_NDIM = 4
 _ACTIVE_NAME_TEXT_COLOR = "white"
 _VIEW_ONLY_NAME_TEXT_COLORS = ["cyan", "magenta", "yellow", "orange"]
 
+_SUBSET_COLOR = "magenta"
+_SUBSET_SIZE = _ACTIVE_POINTS_SIZE * 1.8
+# The lineages' points layers' cell name feature.
+_NAME_FEATURE = "Name"
+
+
+def _lineage_aliases() -> dict[str, set[str]]:
+    """`{cell name: lineages}` from the lineage table, under both its spelling and with
+    spaces as underscores (e.g. "hyp4" maps to all three hyp4 lineages)."""
+    table = load_lineage_to_name()
+    aliases: dict[str, set[str]] = defaultdict(set)
+    for lineage, name in zip(table["lineage"], table["name"], strict=True):
+        aliases[name].add(lineage)
+        aliases[name.replace(" ", "_")].add(lineage)
+    return dict(aliases)
+
 
 class ViewWormguides(QWidget):
     def __init__(self, viewer: napari.Viewer, registry: Registry) -> None:
@@ -58,6 +87,13 @@ class ViewWormguides(QWidget):
         self.tracks_viewers: list[TracksViewer] = []
         self.track_names: list[str] = []
 
+        lineages_by_name = _lineage_aliases()
+        self.subset_widget = CellSubsetWidget(
+            aliases=lambda name: {name, *lineages_by_name.get(name, ())}
+        )
+        # (index of the lineage it's drawn from, subset layer); 0 = active, 1+ = view-only
+        self.subset_layers: list[tuple[int, napari.layers.Points]] = []
+
         self.name_offset_widget = NameOffsetWidget()
 
         # layout
@@ -65,12 +101,15 @@ class ViewWormguides(QWidget):
         layout.addWidget(self.data_widget)
         layout.addWidget(self.cell_navigator_widget)
         layout.addWidget(self.tree_view_control_widget)
+        layout.addWidget(self.subset_widget)
         layout.addWidget(self.name_offset_widget)
         self.setLayout(layout)
 
         # signals
         self.data_widget.new_data.connect(self.update_data)
         self.name_offset_widget.changed.connect(self._refresh_name_text_offsets)
+        self.subset_widget.changed.connect(self._refresh_subset)
+        self.subset_widget.show_only_changed.connect(self._apply_show_only)
 
     def _name_text_offset(self, index: int) -> tuple[float, ...]:
         """Offset for lineage `index` (0 = active, 1+ = view-only overlays)."""
@@ -81,6 +120,68 @@ class ViewWormguides(QWidget):
             points_layer = tracks_viewer.tracking_layers.points_layer
             if points_layer is not None:
                 points_layer.text.translation = self._name_text_offset(index)
+        for index, layer in self.subset_layers:
+            layer.text.translation = self._name_text_offset(index)
+
+    def _points_layers(self) -> list[tuple[int, napari.layers.Points]]:
+        """Each loaded lineage's points layer, with its index (0 = active, 1+ = view-only)."""
+        layers = []
+        for index, tracks_viewer in enumerate(self.tracks_viewers):
+            points_layer = tracks_viewer.tracking_layers.points_layer
+            if points_layer is not None:
+                layers.append((index, points_layer))
+        return layers
+
+    def _remove_subset_layers(self) -> None:
+        for _, layer in self.subset_layers:
+            if layer in self.viewer.layers:
+                self.viewer.layers.remove(layer)
+        self.subset_layers = []
+
+    def _refresh_subset(self) -> None:
+        """Redraw a "Subset: ..." layer, over all timepoints, for each lineage with any of
+        the pasted cells.
+
+        A separate layer rather than filtering the lineage's own points, since
+        napari-track-edit resets those points' `shown` mask on every selection change.
+        """
+        self._remove_subset_layers()
+        named = [
+            (index, layer)
+            for index, layer in self._points_layers()
+            if _NAME_FEATURE in layer.features
+        ]
+        all_names = {n for _, layer in named for n in layer.features[_NAME_FEATURE].dropna()}
+        found = self.subset_widget.matching(all_names)
+        for index, layer in named:
+            names = layer.features[_NAME_FEATURE]
+            mask = names.isin(found).to_numpy()
+            if not mask.any():
+                continue
+            subset = napari.layers.Points(
+                layer.data[mask],
+                name=f"Subset: {layer.name}",
+                scale=layer.scale,
+                translate=layer.translate,
+                size=_SUBSET_SIZE,
+                face_color="transparent",
+                border_color=_SUBSET_COLOR,
+                border_width=0.15,
+                features={_NAME_FEATURE: names[mask].to_numpy()},
+                text={
+                    "string": f"{{{_NAME_FEATURE}}}",
+                    "color": _SUBSET_COLOR,
+                    "translation": self._name_text_offset(index),
+                },
+            )
+            self.subset_layers.append((index, self.viewer.add_layer(subset)))
+        self._apply_show_only()
+
+    def _apply_show_only(self) -> None:
+        """Hide the lineages' full points layers while "Show only subset cells" is checked."""
+        only = self.subset_widget.is_show_only
+        for _, layer in self._points_layers():
+            layer.visible = not only
 
     @property
     def active_tracks(self) -> Tracks | None:
@@ -99,6 +200,7 @@ class ViewWormguides(QWidget):
         return self.track_names[1:]
 
     def clear(self):
+        self._remove_subset_layers()
         for layer in self.image_layers:
             self.viewer.layers.remove(layer)
         self.image_layers = []
@@ -152,10 +254,12 @@ class ViewWormguides(QWidget):
         )
 
         self.configure()
+        self._refresh_subset()
 
     def update_tracks(self, index: int, new_tracks: Tracks):
         self._update_tracks_viewer(index, new_tracks, view_only=index != 0)
         self.tracks[index] = new_tracks
+        self._refresh_subset()
 
     def _update_tracks_viewer(self, index: int, new_tracks: Tracks, *, view_only: bool) -> None:
         """Replace a `TracksViewer`'s tracks, undoing side effects that assume it's the only one.

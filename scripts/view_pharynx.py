@@ -7,6 +7,9 @@ is loaded from each checked image (as a 3D layer), since points are only
 annotated at a single timepoint. With no points checked, images load as
 lazy full time series.
 
+The "Cell subset" box takes pasted cell names and rings/labels those cells in a "Subset: ..."
+layer per points layer; "Show only subset cells" hides the full points layers.
+
 Every layer is scaled by its image's `voxel_size_zyx` (for points: the image
 their `depends_on` names, since their coordinates are in that image's
 voxels), so layers at different resolutions overlay in physical units.
@@ -26,7 +29,7 @@ from pydantic import ValidationError
 from qtpy.QtWidgets import QCheckBox, QComboBox, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from napari_lineage_editor.data import load_images, load_points, registry
-from napari_lineage_editor.widgets import NameOffsetWidget
+from napari_lineage_editor.widgets import CellSubsetWidget, NameOffsetWidget
 
 if TYPE_CHECKING:
     from dataset_registry import Registry, Representation
@@ -42,8 +45,16 @@ _POINTS_TEXT_SIZE = 8
 # One per points layer, cycled -- as in view_wormguides.py, so the same cell's
 # name in different overlaid layers stays distinguishable.
 _NAME_TEXT_COLORS = ["white", "cyan", "magenta", "yellow", "orange"]
+_SUBSET_COLOR = "magenta"
+_SUBSET_SIZE = _POINTS_SIZE * 1.8
 
 _logger = logging.getLogger(__name__)
+
+
+def _name_aliases(name: str) -> set[str]:
+    """Spellings a pasted name may have in the annotations: as is, and with or without the
+    "p" of the MS-derived pharyngeal muscles (annotated as e.g. `m4DL` for `pm4DL`)."""
+    return {name, f"p{name}", name.removeprefix("p")}
 
 
 def _scale(rep: Representation | None) -> tuple[float, float, float] | None:
@@ -60,6 +71,8 @@ class PharynxLoaderWidget(QWidget):
         self.registry = registry
         self.layers: list[napari.layers.Layer] = []
         self.points_layers: list[napari.layers.Points] = []
+        # (index of the points layer it's drawn from, subset layer)
+        self.subset_layers: list[tuple[int, napari.layers.Points]] = []
 
         self._samples_by_name = {
             sample.name: sample
@@ -80,6 +93,10 @@ class PharynxLoaderWidget(QWidget):
         load_button = QPushButton("Load")
         load_button.clicked.connect(self._on_load_clicked)
 
+        self.subset_widget = CellSubsetWidget(aliases=_name_aliases)
+        self.subset_widget.changed.connect(self._refresh_subset)
+        self.subset_widget.show_only_changed.connect(self._apply_show_only)
+
         self.name_offset_widget = NameOffsetWidget()
         self.name_offset_widget.changed.connect(self._refresh_name_text_offsets)
 
@@ -88,6 +105,7 @@ class PharynxLoaderWidget(QWidget):
         layout.addLayout(self._rep_checkboxes_layout)
         layout.addWidget(load_button)
         layout.addWidget(self._status)
+        layout.addWidget(self.subset_widget)
         layout.addWidget(self.name_offset_widget)
         layout.addStretch()
         self.setLayout(layout)
@@ -138,6 +156,7 @@ class PharynxLoaderWidget(QWidget):
         return reps
 
     def _clear(self) -> None:
+        self._remove_subset_layers()
         for layer in self.layers:
             if layer in self.viewer.layers:
                 self.viewer.layers.remove(layer)
@@ -145,8 +164,54 @@ class PharynxLoaderWidget(QWidget):
         self.points_layers = []
 
     def _refresh_name_text_offsets(self) -> None:
-        for index, layer in enumerate(self.points_layers):
+        for index, layer in [*enumerate(self.points_layers), *self.subset_layers]:
             layer.text.translation = self.name_offset_widget.offset(index, ndim=layer.ndim)
+
+    def _remove_subset_layers(self) -> None:
+        for _, layer in self.subset_layers:
+            if layer in self.viewer.layers:
+                self.viewer.layers.remove(layer)
+        self.subset_layers = []
+
+    def _refresh_subset(self) -> None:
+        """Redraw a "Subset: ..." layer for each named points layer with any pasted cells."""
+        self._remove_subset_layers()
+        named = [
+            (index, layer)
+            for index, layer in enumerate(self.points_layers)
+            if "cell_name" in layer.features
+        ]
+        all_names = {n for _, layer in named for n in layer.features["cell_name"].dropna()}
+        found = self.subset_widget.matching(all_names)
+        for index, layer in named:
+            mask = layer.features["cell_name"].isin(found).to_numpy()
+            if not mask.any():
+                continue
+            subset = napari.layers.Points(
+                layer.data[mask],
+                name=f"Subset: {layer.name}",
+                scale=layer.scale,
+                size=_SUBSET_SIZE,
+                face_color="transparent",
+                border_color=_SUBSET_COLOR,
+                border_width=0.15,
+                out_of_slice_display=True,
+                features=layer.features[mask].reset_index(drop=True),
+                text={
+                    "string": "{cell_name}",
+                    "color": _SUBSET_COLOR,
+                    "size": _POINTS_TEXT_SIZE,
+                    "translation": self.name_offset_widget.offset(index, ndim=layer.ndim),
+                },
+            )
+            self.subset_layers.append((index, self.viewer.add_layer(subset)))
+        self._apply_show_only()
+
+    def _apply_show_only(self) -> None:
+        """Hide the full points layers while "Show only subset cells" is checked."""
+        only = self.subset_widget.is_show_only
+        for layer in self.points_layers:
+            layer.visible = not only
 
     def _on_load_clicked(self) -> None:
         reps = self._checked_reps()
@@ -167,6 +232,7 @@ class PharynxLoaderWidget(QWidget):
             layer = self.viewer.add_layer(self._points_layer(rep, index))
             self.layers.append(layer)
             self.points_layers.append(layer)
+        self._refresh_subset()
 
         for layer in self.layers:
             if isinstance(layer, napari.layers.Image):
