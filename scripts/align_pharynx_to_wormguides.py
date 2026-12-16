@@ -7,8 +7,11 @@ is a WormGUIDES embryo. Each WormGUIDES embryo's timepoint can be picked within
 ±`WORMGUIDES_TIME_WINDOW` of its `WORMGUIDES_TIMES` default (only timepoints that have
 every anchor cell).
 
-Starts from a similarity fit to five anchor cells (hyp4, M4, int5L, int5R, int9L), then
-lets you nudge the alignment by hand -- rotation about each axis, translation, overall
+Starts from a similarity fit to anchor cells -- by default five (hyp4, M4, int5L, int5R,
+int9L), but the "Anchors" box lets you pick any (query point, reference point) pairs from the
+points that exist in each set (at least 3); picking a query point whose name is known fills
+in its reference point. Then it lets you nudge the alignment by hand -- rotation about each axis,
+translation, overall
 scale, and a left/right mirror -- while the matching of the remaining (non-anchor) query
 points to the reference's target pharynx cells is recomputed live and drawn as lines from
 each target cell to its match.
@@ -53,13 +56,16 @@ from celegans_cell_id import (
     match_neighbor_distance,
     median_nn_spacing,
 )
+from qtpy.QtCore import Qt, Signal
 from qtpy.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QCompleter,
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
     QGroupBox,
+    QHBoxLayout,
     QLabel,
     QPushButton,
     QSpinBox,
@@ -90,7 +96,8 @@ WORMGUIDES_TIMES = {
 # The timepoint pickers allow this many timepoints either side of `WORMGUIDES_TIMES`.
 WORMGUIDES_TIME_WINDOW = 8
 
-# (pharynx annotation name, WormGUIDES lineage) anchor pairs for the initial fit.
+# (pharynx annotation name, WormGUIDES lineage) default anchor pairs for the initial fit.
+# They can be changed in the widget; timepoints are only offered if they have all of these.
 ANCHORS = [
     ("hyp4_ABarpapapa", "ABarpapapa"),  # hyp4 -- the lineage table has three hyp4s
     ("M4", "MSpaaaaaa"),
@@ -160,6 +167,8 @@ class QuerySource:
     """Display label per point, in `points.names` order."""
     cell_name: Callable[[str], str | None]
     """The query's own identity for a point, spelled like `TARGET_CELLS`; None if unnamed."""
+    ref_lineage: Callable[[str], str | None]
+    """The reference lineage a query point is known to be, if any (to prefill anchors)."""
     units: str
     """Units of `points`, for the fit-scale readout."""
 
@@ -183,6 +192,24 @@ def _alyssa_cell_name(name: str) -> str | None:
     if name not in TARGET_CELLS and f"p{name}" in TARGET_CELLS:
         return f"p{name}"
     return name
+
+
+def _name_to_lineage() -> dict[str, str]:
+    """`{cell name: lineage}` (spaces as underscores) for names with exactly one lineage."""
+    table = load_lineage_to_name().drop_duplicates(subset=["lineage", "name"])
+    names = table["name"].str.replace(" ", "_")
+    unique = ~names.duplicated(keep=False)
+    return dict(zip(names[unique], table["lineage"][unique], strict=True))
+
+
+def _lineage_labels() -> dict[str, str]:
+    """`{lineage: display label}`, e.g. "M4 (MSpaaaaaa)", or just the lineage if unnamed."""
+    table = load_lineage_to_name()
+    names = table["name"].str.replace(" ", "_")
+    return {
+        lineage: lineage if name == lineage else f"{name} ({lineage})"
+        for lineage, name in zip(table["lineage"], names, strict=True)
+    }
 
 
 def _match_color(query_name: str | None, cell: str) -> str:
@@ -240,7 +267,17 @@ def _load_wormguides() -> dict[str, dict[int, PointSet]]:
     return embryos
 
 
-def _alyssa_source(pharynx: PointSet, intestine: dict[str, str]) -> QuerySource:
+def _alyssa_source(
+    pharynx: PointSet, intestine: dict[str, str], name_to_lineage: dict[str, str]
+) -> QuerySource:
+    known = dict([*ANCHORS, *FAQ_EXTRA_SEEDS])
+
+    def ref_lineage(name: str) -> str | None:
+        if name in known:
+            return known[name]
+        cell = _alyssa_cell_name(name)
+        return None if cell is None else name_to_lineage.get(cell)
+
     return QuerySource(
         points=pharynx,
         anchors=ANCHORS,
@@ -248,6 +285,7 @@ def _alyssa_source(pharynx: PointSet, intestine: dict[str, str]) -> QuerySource:
         intestine_names=set(intestine.values()) & set(pharynx.names),
         labels=list(pharynx.names),
         cell_name=_alyssa_cell_name,
+        ref_lineage=ref_lineage,
         units="µm",
     )
 
@@ -270,6 +308,7 @@ def _wormguides_source(
         intestine_names=set(intestine) & set(points.names),
         labels=[target_lineages.get(n) or intestine.get(n, n) for n in points.names],
         cell_name=lambda lineage: target_lineages.get(lineage, lineage),
+        ref_lineage=lambda lineage: lineage,
         units="px",
     )
 
@@ -296,6 +335,143 @@ def _time_box() -> QSpinBox:
     return box
 
 
+def _point_combo() -> QComboBox:
+    """A combo of point names, searchable by typing any part of the label."""
+    box = QComboBox()
+    box.setEditable(True)
+    box.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+    box.completer().setFilterMode(Qt.MatchFlag.MatchContains)
+    box.completer().setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
+    box.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+    box.setMinimumContentsLength(12)
+    return box
+
+
+def _fill_combo(box: QComboBox, items: list[tuple[str, str]], current: str | None) -> None:
+    """Replace `box`'s (name, label) items, keeping `current` selected, without emitting.
+
+    If `current` isn't among `items` it's kept anyway, marked as missing, so a choice survives
+    e.g. switching to a timepoint without that cell and back.
+    """
+    box.blockSignals(True)
+    box.clear()
+    for name, label in items:
+        box.addItem(label, name)
+    if current is not None:
+        index = box.findData(current)
+        if index < 0:
+            box.addItem(f"{current} (missing)", current)
+            index = box.count() - 1
+        box.setCurrentIndex(index)
+    else:
+        box.setCurrentIndex(-1)
+    box.blockSignals(False)
+
+
+class AnchorEditor(QGroupBox):
+    """Editable list of (query point, reference point) anchor pairs, picked from the points.
+
+    Choosing a query point fills in the reference point it's known to be, if any (via the
+    `suggest` callback passed to `set_query`). Emits `changed` on any edit.
+    """
+
+    changed = Signal()
+
+    def __init__(self) -> None:
+        super().__init__("Anchors (query → reference)")
+        self._query_items: list[tuple[str, str]] = []
+        self._ref_items: list[tuple[str, str]] = []
+        self._suggest: Callable[[str], str | None] = lambda _: None
+        self._defaults: list[tuple[str, str]] = []
+        self._rows: list[tuple[QWidget, QComboBox, QComboBox]] = []
+
+        self._rows_layout = QVBoxLayout()
+        self._rows_layout.setContentsMargins(0, 0, 0, 0)
+        add_button = QPushButton("Add anchor")
+        default_button = QPushButton("Default anchors")
+        buttons = QHBoxLayout()
+        buttons.addWidget(add_button)
+        buttons.addWidget(default_button)
+        layout = QVBoxLayout()
+        layout.addLayout(self._rows_layout)
+        layout.addLayout(buttons)
+        self.setLayout(layout)
+
+        add_button.clicked.connect(lambda: self._add_row(None, None))
+        default_button.clicked.connect(lambda: self.set_anchors(self._defaults, emit=True))
+
+    def set_query(
+        self,
+        items: list[tuple[str, str]],
+        suggest: Callable[[str], str | None],
+        defaults: list[tuple[str, str]],
+    ) -> None:
+        """Set the query's (name, label) choices, the reference suggestion and the defaults."""
+        self._query_items = items
+        self._suggest = suggest
+        self._defaults = defaults
+        for _, query_box, _ in self._rows:
+            _fill_combo(query_box, items, query_box.currentData())
+
+    def set_reference(self, items: list[tuple[str, str]]) -> None:
+        """Set the reference's (name, label) choices, keeping the current picks."""
+        self._ref_items = items
+        for _, _, ref_box in self._rows:
+            _fill_combo(ref_box, items, ref_box.currentData())
+
+    def set_anchors(self, pairs: list[tuple[str, str]], emit: bool = False) -> None:
+        for row, _, _ in self._rows:
+            row.deleteLater()
+        self._rows = []
+        for query, ref in pairs:
+            self._add_row(query, ref, emit=False)
+        if emit:
+            self.changed.emit()
+
+    def anchors(self) -> list[tuple[str, str]]:
+        """The rows with both sides picked, as (query name, reference name)."""
+        pairs = [(q.currentData(), r.currentData()) for _, q, r in self._rows]
+        return [(q, r) for q, r in pairs if q is not None and r is not None]
+
+    def _add_row(self, query: str | None, ref: str | None, emit: bool = True) -> None:
+        row = QWidget()
+        query_box, ref_box = _point_combo(), _point_combo()
+        _fill_combo(query_box, self._query_items, query)
+        _fill_combo(ref_box, self._ref_items, ref)
+        remove = QPushButton("✕")
+        remove.setFixedWidth(28)
+        remove.setToolTip("Remove this anchor")
+        layout = QHBoxLayout()
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(query_box, 1)
+        layout.addWidget(QLabel("→"))
+        layout.addWidget(ref_box, 1)
+        layout.addWidget(remove)
+        row.setLayout(layout)
+        self._rows_layout.addWidget(row)
+        self._rows.append((row, query_box, ref_box))
+
+        query_box.currentIndexChanged.connect(lambda: self._on_query_picked(query_box, ref_box))
+        ref_box.currentIndexChanged.connect(self.changed.emit)
+        remove.clicked.connect(lambda: self._remove_row(row))
+        if emit:
+            self.changed.emit()
+
+    def _on_query_picked(self, query_box: QComboBox, ref_box: QComboBox) -> None:
+        query = query_box.currentData()
+        suggestion = None if query is None else self._suggest(query)
+        if suggestion is not None and ref_box.findData(suggestion) >= 0:
+            ref_box.blockSignals(True)
+            ref_box.setCurrentIndex(ref_box.findData(suggestion))
+            ref_box.blockSignals(False)
+        self.changed.emit()
+
+    def _remove_row(self, row: QWidget) -> None:
+        self._rows = [r for r in self._rows if r[0] is not row]
+        row.deleteLater()
+        self.changed.emit()
+
+
 class AlignPharynxWidget(QWidget):
     def __init__(self, viewer: napari.Viewer) -> None:
         super().__init__()
@@ -304,7 +480,13 @@ class AlignPharynxWidget(QWidget):
         self.embryos = _load_wormguides()
         self.target_lineages = _target_lineages()
         self.intestine = _intestine()
+        self.name_to_lineage = _name_to_lineage()
+        self.lineage_labels = _lineage_labels()
         self.matches = pd.DataFrame()
+        self.anchor_rows = pd.DataFrame()
+        """One row per anchor pair, in the same columns as `self.matches` (for export)."""
+        self.anchors: list[tuple[str, str]] = []
+        """The anchor pairs used in the current fit (the editor's, present in both sets)."""
 
         # --- controls
         self.query_combo = QComboBox()
@@ -315,6 +497,7 @@ class AlignPharynxWidget(QWidget):
         self.time_box = _time_box()
 
         self.mirror = QCheckBox("Mirror query (flip x) before fitting")
+        self.anchor_editor = AnchorEditor()
         self.method_combo = QComboBox()
         self.method_combo.addItems([_METHOD_NEAREST, _METHOD_FAQ, _METHOD_FAQ_LOG])
         self.method_combo.setToolTip(
@@ -342,7 +525,8 @@ class AlignPharynxWidget(QWidget):
         self.export_names_button.setToolTip(
             "CSV with one row per match: manual id (the query's label for the point), "
             "wormguides id (the matched target cell), and match: yes / no / uncertain "
-            "(uncertain = the query point is unnamed or tentatively named)."
+            "(uncertain = the query point is unnamed or tentatively named). The anchor pairs "
+            "are listed first, with match = anchor."
         )
         self.status = QLabel()
         self.status.setWordWrap(True)
@@ -358,6 +542,7 @@ class AlignPharynxWidget(QWidget):
         layout.addWidget(QLabel("Match to: timepoint"))
         layout.addWidget(self.time_box)
         layout.addWidget(self.mirror)
+        layout.addWidget(self.anchor_editor)
         layout.addWidget(QLabel("Matching"))
         layout.addWidget(self.method_combo)
         layout.addWidget(adjust_box)
@@ -409,6 +594,7 @@ class AlignPharynxWidget(QWidget):
         self.embryo_combo.currentTextChanged.connect(self._on_embryo_changed)
         self.time_box.valueChanged.connect(self._on_reference_changed)
         self.mirror.toggled.connect(self._refit)
+        self.anchor_editor.changed.connect(self._refit)
         self.method_combo.currentTextChanged.connect(self._update)
         for box in [*self.rotation, *self.translation, self.scale]:
             box.valueChanged.connect(self._update)
@@ -419,7 +605,7 @@ class AlignPharynxWidget(QWidget):
 
         # The query has to exist before the reference's first fit.
         self._reset_time_box(self.query_time_box, None)
-        self._build_query()
+        self._build_query(reset_anchors=True)
         self._on_embryo_changed(self.embryo_combo.currentText())
         viewer.reset_view()
 
@@ -444,17 +630,22 @@ class AlignPharynxWidget(QWidget):
 
     def _on_query_changed(self, text: str) -> None:
         self._reset_time_box(self.query_time_box, None if text == _ALYSSA_SOURCE else text)
-        self._on_query_time_changed()
-
-    def _on_query_time_changed(self) -> None:
-        self._build_query()
+        self._build_query(reset_anchors=True)
         self._refit()
 
-    def _build_query(self) -> None:
-        """Set `self.query` from the "Match from" controls, and its layer's labels and colors."""
+    def _on_query_time_changed(self) -> None:
+        self._build_query(reset_anchors=False)
+        self._refit()
+
+    def _build_query(self, reset_anchors: bool) -> None:
+        """Set `self.query` from the "Match from" controls, and its layer's labels and colors.
+
+        Also updates the anchor editor's query choices, resetting it to the query's default
+        anchors if `reset_anchors` (on switching source; kept when only the timepoint changes).
+        """
         text = self.query_combo.currentText()
         if text == _ALYSSA_SOURCE:
-            self.query = _alyssa_source(self.pharynx, self.intestine)
+            self.query = _alyssa_source(self.pharynx, self.intestine, self.name_to_lineage)
         else:
             embryo = self.embryos[text][self.query_time_box.value()]
             self.query = _wormguides_source(embryo, self.target_lineages, self.intestine)
@@ -467,6 +658,16 @@ class AlignPharynxWidget(QWidget):
             else _QUERY_POINT_COLOR
             for name in self.query.points.names
         ]
+        items = sorted(
+            (
+                (name, name if label == name else f"{label} ({name})")
+                for name, label in zip(self.query.points.names, self.query.labels, strict=True)
+            ),
+            key=lambda item: item[1].lower(),
+        )
+        self.anchor_editor.set_query(items, self.query.ref_lineage, self.query.anchors)
+        if reset_anchors:
+            self.anchor_editor.set_anchors(self.query.anchors)
 
     def _on_embryo_changed(self, sample_id: str) -> None:
         """Reset the reference timepoint to the new embryo's default and range, then rebuild."""
@@ -477,9 +678,12 @@ class AlignPharynxWidget(QWidget):
         """Rebuild the layers and targets for the current reference embryo and timepoint."""
         ref = self.reference
         intestine = {n: self.intestine[n] for n in ref.names if n in self.intestine}
-        # Anchor cells (e.g. M4) are already identified, so they aren't matched.
-        anchor_lineages = {r for _, r in ANCHORS}
-        self.targets = ref.filter_to(set(self.target_lineages) - anchor_lineages)
+        self.anchor_editor.set_reference(
+            sorted(
+                ((n, self.lineage_labels.get(n, n)) for n in ref.names),
+                key=lambda item: item[1].lower(),
+            )
+        )
 
         # Targets and the whole intestine labeled; the rest gray.
         shown = set(self.target_lineages) | set(intestine)
@@ -492,20 +696,40 @@ class AlignPharynxWidget(QWidget):
         ref_intestine = ref.filter_to(set(intestine))
         self.ref_intestine_layer.data = _zyx(ref_intestine.positions)
         self.ref_intestine_layer.features = {"name": [intestine[n] for n in ref_intestine.names]}
-
-        anchor_idx = [ref.get_idx(r) for _, r in ANCHORS]
-        self.ref_anchor_layer.data = _zyx(ref.positions[anchor_idx])
         self.spacing = median_nn_spacing(ref.positions)
         self._refit()
 
+    def _valid_anchors(self) -> list[tuple[str, str]]:
+        """The editor's anchors present in both point sets, each point used at most once."""
+        query_names, ref_names = set(self.query.points.names), set(self.reference.names)
+        used_query, used_ref, valid = set(), set(), []
+        for q, r in self.anchor_editor.anchors():
+            if q in query_names and r in ref_names and q not in used_query and r not in used_ref:
+                valid.append((q, r))
+                used_query.add(q)
+                used_ref.add(r)
+        return valid
+
     def _refit(self) -> None:
-        """Re-run the anchor fit (e.g. after switching query or reference, or toggling mirror)."""
+        """Re-run the anchor fit (after switching query or reference, editing the anchors, or
+        toggling mirror). With fewer than 3 usable anchors, keeps the previous fit."""
+        anchors = self._valid_anchors()
+        if len(anchors) < 3:
+            self.status.setText(
+                f"Need at least 3 anchors present in both point sets (and each point used "
+                f"once); have {len(anchors)}. Keeping the previous fit."
+            )
+            return
         points = self.query.points
         if self.mirror.isChecked():
             points = PointSet(points.names, points.positions * np.array([-1.0, 1.0, 1.0]))
-        self.fitted, self.fit_transform = align_with_transform(
-            points, self.reference, self.query.anchors
-        )
+        self.fitted, self.fit_transform = align_with_transform(points, self.reference, anchors)
+        self.anchors = anchors
+
+        # Anchor cells (e.g. M4) are already identified, so they aren't matched.
+        ref = self.reference
+        self.targets = ref.filter_to(set(self.target_lineages) - {r for _, r in anchors})
+        self.ref_anchor_layer.data = _zyx(ref.positions[[ref.get_idx(r) for _, r in anchors]])
         self._update()
 
     def _reset_adjustments(self) -> None:
@@ -539,11 +763,14 @@ class AlignPharynxWidget(QWidget):
         shift and mirroring don't change the result (and with raw distances, neither does
         scale).
         """
-        seeds = [
+        anchor_queries, anchor_refs = {q for q, _ in self.anchors}, {r for _, r in self.anchors}
+        extra_seeds = [
             (q, r)
-            for q, r in [*self.query.anchors, *self.query.faq_seeds]
+            for q, r in self.query.faq_seeds
             if q in aligned.names and r in self.reference.names
-        ]
+            and q not in anchor_queries and r not in anchor_refs
+        ]  # fmt: skip
+        seeds = [*self.anchors, *extra_seeds]
         seed_queries = {q for q, _ in seeds}
         query = aligned.filter_to(set(candidates.names) | seed_queries)
         ref = self.reference.filter_to(set(self.targets.names) | {r for _, r in seeds})
@@ -555,14 +782,12 @@ class AlignPharynxWidget(QWidget):
         ref = self.reference
 
         self.query_layer.data = _zyx(aligned.positions)
-        anchor_pos = np.array(
-            [aligned.positions[aligned.get_idx(q)] for q, _ in self.query.anchors]
-        )
+        anchor_pos = np.array([aligned.positions[aligned.get_idx(q)] for q, _ in self.anchors])
         self.query_anchor_layer.data = _zyx(anchor_pos)
 
         # Targets are pharyngeal only, so neither the anchors nor the query's intestine
         # points can be matched to one.
-        anchor_names = {q for q, _ in self.query.anchors}
+        anchor_names = {q for q, _ in self.anchors}
         candidates = aligned.filter_to(
             set(aligned.names) - anchor_names - self.query.intestine_names
         )
@@ -600,8 +825,23 @@ class AlignPharynxWidget(QWidget):
         if colors:
             self.match_layer.edge_color = colors
 
-        anchor_ref = np.array([ref.positions[ref.get_idx(r)] for _, r in self.query.anchors])
-        anchor_rmse = float(np.sqrt(np.mean(np.sum((anchor_pos - anchor_ref) ** 2, axis=1))))
+        anchor_ref = np.array([ref.positions[ref.get_idx(r)] for _, r in self.anchors])
+        anchor_distances = np.linalg.norm(anchor_pos - anchor_ref, axis=1)
+        anchor_rmse = float(np.sqrt(np.mean(anchor_distances**2)))
+        self.anchor_rows = pd.DataFrame(
+            [
+                {
+                    "cell": self.target_lineages.get(r) or self.intestine.get(r, r),
+                    "lineage": r,
+                    "query_point": q,
+                    "query_label": labels[q],
+                    "query_name_agrees": None,
+                    "distance": float(d),
+                    "distance_over_nn_spacing": float(d) / self.spacing,
+                }
+                for (q, r), d in zip(self.anchors, anchor_distances, strict=True)
+            ]
+        )
         agrees = self.matches["query_name_agrees"]
         self.status.setText(
             f"Query names: {(agrees == True).sum()} agree (green), "  # noqa: E712
@@ -609,7 +849,7 @@ class AlignPharynxWidget(QWidget):
             f"{agrees.isna().sum()} unnamed (yellow)\n"
             f"Median match distance: {self.matches['distance'].median():.1f} px "
             f"({self.matches['distance_over_nn_spacing'].median():.2f} NN spacings)\n"
-            f"Anchor RMSE ({len(self.query.anchors)} anchors): {anchor_rmse:.1f} px · "
+            f"Anchor RMSE ({len(self.anchors)} anchors): {anchor_rmse:.1f} px · "
             f"NN spacing: {self.spacing:.1f} px\n"
             f"Anchor-fit scale: {self.fit_transform.s:.3f} px/{self.query.units}"
         )
@@ -633,18 +873,24 @@ class AlignPharynxWidget(QWidget):
             "query_time": self.query_time_box.value() if query_is_wormguides else None,
             "embryo": sample_id,
             "time": self.time_box.value(),
-            "anchors": ";".join(q for q, _ in self.query.anchors),
+            "anchors": ";".join(f"{q}:{r}" for q, r in self.anchors),
             "mirror": self.mirror.isChecked(),
             "matching": self.method_combo.currentText(),
             **{f"rot_{a}_deg": b.value() for a, b in zip("xyz", self.rotation, strict=True)},
             **{f"shift_{a}_px": b.value() for a, b in zip("xyz", self.translation, strict=True)},
             "scale_mult": self.scale.value(),
         }
-        self.matches.assign(**params).to_csv(path, index=False)
+        table = pd.concat(
+            [self.anchor_rows.assign(anchor=True), self.matches.assign(anchor=False)],
+            ignore_index=True,
+        )
+        table.assign(**params).to_csv(path, index=False)
         self.status.setText(self.status.text() + f"\nExported {path}")
 
     def name_check_table(self) -> pd.DataFrame:
-        """The current matches as `<query> id, <reference> id, match` (yes / no / uncertain).
+        """The anchors and current matches as `<query> id, <reference> id, match`.
+
+        `match` is "anchor" for the anchor pairs (listed first), else yes / no / uncertain.
 
         The id columns are named after the selected datasets, e.g. `alyssa-dataset-2 id` and
         `wg-embryo-1-badger t372 id` (WormGUIDES embryos include their timepoint, so matching
@@ -658,13 +904,21 @@ class AlignPharynxWidget(QWidget):
             query_column = f"{query} t{self.query_time_box.value()} id"
         reference_column = f"{self.embryo_combo.currentText()} t{self.time_box.value()} id"
         agrees = self.matches["query_name_agrees"]
-        return pd.DataFrame(
+        anchors = pd.DataFrame(
+            {
+                query_column: self.anchor_rows["query_label"],
+                reference_column: self.anchor_rows["cell"],
+                "match": "anchor",
+            }
+        )
+        matches = pd.DataFrame(
             {
                 query_column: self.matches["query_label"],
                 reference_column: self.matches["cell"],
                 "match": ["uncertain" if pd.isna(a) else "yes" if a else "no" for a in agrees],
             }
         )
+        return pd.concat([anchors, matches], ignore_index=True)
 
     def _export_name_check(self) -> None:
         query = self.query_combo.currentText()
