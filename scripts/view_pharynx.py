@@ -320,6 +320,8 @@ def main() -> None:
     reg = registry(REGISTRY_PATH)
 
     viewer = napari.Viewer(title="Pharynx viewer")
+    # Same orientation as view_wormguides.py, so the data isn't shown mirrored.
+    viewer.scene.camera.orientation = ("away", "down", "right")
     viewer.window.add_dock_widget(PharynxLoaderWidget(viewer, reg), name="Pharynx data")
     napari.run()
 
