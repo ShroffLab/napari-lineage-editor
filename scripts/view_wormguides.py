@@ -52,7 +52,7 @@ _ACTIVE_NAME_TEXT_COLOR = "white"
 _VIEW_ONLY_NAME_TEXT_COLORS = ["cyan", "magenta", "yellow", "orange"]
 
 _SUBSET_COLOR = "magenta"
-_SUBSET_SIZE = _ACTIVE_POINTS_SIZE * 1.8
+_SUBSET_SIZE = _ACTIVE_POINTS_SIZE * 1.25
 # The lineages' points layers' cell name feature.
 _NAME_FEATURE = "Name"
 

@@ -46,7 +46,7 @@ _POINTS_TEXT_SIZE = 8
 # name in different overlaid layers stays distinguishable.
 _NAME_TEXT_COLORS = ["white", "cyan", "magenta", "yellow", "orange"]
 _SUBSET_COLOR = "magenta"
-_SUBSET_SIZE = _POINTS_SIZE * 1.8
+_SUBSET_SIZE = _POINTS_SIZE * 1.25
 
 _logger = logging.getLogger(__name__)
 

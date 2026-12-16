@@ -144,6 +144,8 @@ TARGET_CELLS = [
 _ALYSSA_SOURCE = "Alyssa's pharynx annotation (dataset 2)"
 
 _POINT_SIZE = 5
+# Outline rings (anchors, subsets) sit just around their point.
+_RING_SIZE = _POINT_SIZE * 1.25
 _NAME_OFFSET = 5.0
 _TEXT_SIZE = 8
 
@@ -770,7 +772,7 @@ class AlignPharynxWidget(QWidget):
             text={"string": "{name}", "color": _REF_INTESTINE_COLOR, "size": _TEXT_SIZE},
         )  # fmt: skip
         self.ref_anchor_layer = viewer.add_points(
-            np.zeros((0, 3)), name="Reference anchors", size=_POINT_SIZE * 1.5,
+            np.zeros((0, 3)), name="Reference anchors", size=_RING_SIZE,
             face_color="transparent", border_color="red", border_width=0.3,
         )  # fmt: skip
         self.query_layer = viewer.add_points(
@@ -779,18 +781,18 @@ class AlignPharynxWidget(QWidget):
             text={"string": "{name}", "color": _QUERY_POINT_COLOR, "size": _TEXT_SIZE},
         )  # fmt: skip
         self.query_anchor_layer = viewer.add_points(
-            np.zeros((0, 3)), name="Query anchors", size=_POINT_SIZE * 1.5,
+            np.zeros((0, 3)), name="Query anchors", size=_RING_SIZE,
             face_color="transparent", border_color="orange", border_width=0.3,
         )  # fmt: skip
         self.ref_subset_layer = viewer.add_points(
-            np.zeros((0, 3)), name="Subset: reference", size=_POINT_SIZE * 1.8,
+            np.zeros((0, 3)), name="Subset: reference", size=_RING_SIZE,
             face_color="transparent", border_color=_REF_SUBSET_COLOR, border_width=0.25,
             features={"name": np.array([], dtype=str)},
             text={"string": "{name}", "color": _REF_SUBSET_COLOR, "size": _TEXT_SIZE},
             visible=False,
         )  # fmt: skip
         self.query_subset_layer = viewer.add_points(
-            np.zeros((0, 3)), name="Subset: query", size=_POINT_SIZE * 1.8,
+            np.zeros((0, 3)), name="Subset: query", size=_RING_SIZE,
             face_color="transparent", border_color=_QUERY_SUBSET_COLOR, border_width=0.25,
             features={"name": np.array([], dtype=str)},
             text={"string": "{name}", "color": _QUERY_SUBSET_COLOR, "size": _TEXT_SIZE},
